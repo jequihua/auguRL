@@ -25,11 +25,14 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      FRESH: ${{ runner.temp }}/fresh
-      FRESH_BIN: ${{ runner.temp }}/fresh/${{ runner.os == 'Windows' && 'Scripts' || 'bin' }}
     steps:
       - uses: actions/checkout@v7
+      # The runner's values are known only inside a step, so the two paths are set here for the later steps.
+      - name: Name the fresh environment, outside the repository
+        run: |
+          fresh="$(printf '%s' "$RUNNER_TEMP" | tr '\\' '/')/fresh"
+          echo "FRESH=$fresh" >> "$GITHUB_ENV"
+          echo "FRESH_BIN=$fresh/${{ runner.os == 'Windows' && 'Scripts' || 'bin' }}" >> "$GITHUB_ENV"
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Build the wheel
@@ -41,6 +44,11 @@ jobs:
         run: uv pip install --python "$FRESH" torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install the wheel with the rl extra
         run: uv pip install --python "$FRESH" "$(ls dist/augurl-*.whl)[rl]"
+      - name: Show that the wheel holds the licence and the notice
+        run: |
+          files="$("$FRESH_BIN/python" -m zipfile -l "$(ls dist/augurl-*.whl)")"
+          echo "$files" | grep "dist-info/.*LICENSE"
+          echo "$files" | grep "dist-info/.*NOTICE"
       - name: Show which auguRL is installed, from outside the repository
         working-directory: ${{ runner.temp }}
         run: |
