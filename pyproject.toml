@@ -1,0 +1,86 @@
+# Version ranges here, exact versions in uv.lock.
+# The package is developed and tested under Python 3.11 (see `.python-version`). Python 3.12 is
+# allowed and has not been tried with the `rl` extra.
+
+[project]
+name = "augurl"
+version = "0.1.0"   # the one version number; CHANGELOG.md says what each version changed, CITATION.cff repeats it
+description = "Spatial conservation planning with pluggable evaluators and reinforcement learning. Academic project."
+readme = "README.md"
+license = { text = "Apache-2.0" }   # the text is in LICENSE, the copyright line in NOTICE
+authors = [{ name = "Julián Equihua" }]
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "rasterio>=1.3",
+    "pydantic>=2.6",     # typed configuration
+    "shapely>=2.0",      # exact polygon footprints
+    "pyshp>=2.3",        # reads the candidate polygons of a case
+    "pyyaml>=6.0.3,<7",  # settings files, read by augurl.io.config and written into run folders
+]
+
+[project.urls]
+Repository = "https://github.com/jequihua/auguRL"
+
+[project.optional-dependencies]
+# Reinforcement learning. Tested combination: Ray 2.60.0 with Gymnasium 1.2.2.
+# Ray is held to the 2.60 series: the training code uses interfaces that Ray does not promise to keep
+# (they are gathered in augurl/rl/ray_compat.py). Widen it only together with a test run on the new series.
+rl = [
+    "gymnasium>=1.0",
+    "ray[rllib]>=2.60,<2.61",
+    "torch>=2.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    # The quality tools. The pins are in uv.lock.
+    "ruff",              # lint and format
+    "pyright[nodejs]",   # type checker; the extra brings Node.js as a wheel
+    "pytest-cov",        # line and branch coverage, with coverage.py
+    "hypothesis",        # property-based tests
+]
+
+
+# Under Linux the lock takes PyTorch from PyTorch's own index of builds for the processor alone.
+# The standard build for Linux brings about 4 GB of libraries for graphics cards,
+# which the package does not use. This applies to `uv` and the lock only: an installation with pip
+# takes whichever PyTorch the user chooses.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/augurl"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+# The quality gates. The tests in tests/test_code_quality.py run these tools with these settings.
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# Errors and warnings of style, unused and undefined names, import order, likely bugs, outdated syntax.
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pyright]
+include = ["src"]
+typeCheckingMode = "standard"
+pythonVersion = "3.11"
+
+[tool.coverage.run]
+source = ["augurl"]
+branch = true

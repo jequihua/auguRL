@@ -1,0 +1,15 @@
+# How to cite auguRL. The version and the date are those of the last release;
+# pyproject.toml holds the version.
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: auguRL
+abstract: "A Python package for spatial conservation planning with pluggable evaluators and reinforcement learning."
+authors:
+  - family-names: Equihua
+    given-names: Julián
+    orcid: "https://orcid.org/0009-0006-0072-166X"
+version: 0.1.0
+date-released: "2026-11-23"
+license: Apache-2.0
+repository-code: "https://github.com/jequihua/auguRL"

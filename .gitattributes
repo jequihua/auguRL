@@ -1,0 +1,4 @@
+# Text files have LF line endings in the repository and in the working folder, on every system.
+* text=auto eol=lf
+# Stored results are compared byte for byte.
+tests/fixtures/** -text

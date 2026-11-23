@@ -1,0 +1,212 @@
+"""Judge a trained restoration policy on the case that produced it."""
+
+import json
+import re
+import shutil
+from contextlib import ExitStack, closing
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+
+import numpy as np
+import torch
+from ray.rllib.core.columns import Columns
+from ray.rllib.core.rl_module.rl_module import RLModule
+
+from augurl.families.connectivity import study_recipe
+from augurl.families.connectivity.graphab import GraphabEvaluator, graphab_paths
+from augurl.io.runlog import write_json
+
+from .case_features import case_problem_factory, load_case_features
+from .case_settings import CaseTrainingSettings
+from .env import AugurlEnv
+
+
+def _choose(module, observation, available, rng):
+    if module is None:
+        return int(rng.choice(available))
+    batch = {Columns.OBS: {name: torch.from_numpy(value[None]) for name, value in observation.items()}}
+    with torch.inference_mode():
+        output = module.forward_inference(batch)[Columns.ACTION_DIST_INPUTS]
+        if tuple(output.shape) != (1, len(observation["action_mask"])):
+            raise ValueError("policy output does not match the case action space")
+        logits = output[0].cpu().numpy()[available].astype(np.float64)
+    if not np.isfinite(logits).all():
+        raise ValueError("policy produced a nonfinite rating for an available polygon")
+    if rng is None:
+        return int(available[logits.argmax()])
+    weights = np.exp(logits - logits.max())
+    return int(rng.choice(available, p=weights / weights.sum()))
+
+
+def _plan(env, module, seed):
+    """Use end-only scoring so the last step supplies the training producer's full evaluation."""
+    rng = np.random.default_rng(seed) if seed is not None else None
+    observation, _ = env.reset(options={"problem_id": 0})
+    polygons = []
+    done = False
+    while not done:
+        available = np.flatnonzero(observation["action_mask"] * observation["unit_valid_mask"])
+        index = _choose(module, observation, available, rng)
+        polygons.append(env.actions[index][1])
+        observation, _, done, _, _ = env.step(index)
+    assert env.score is not None
+    return polygons, env.score
+
+
+def _score_record(indicators, baseline):
+    pc = indicators.values["PC"]
+    gain = float(100 * (pc / baseline - 1)) if baseline else None
+    return {"PC": float(pc), "gain_percent": gain, "seconds": float(indicators.seconds), "route": indicators.route}
+
+
+def _table(result):
+    status = result["graphab"]
+    comparison, training = "Graphab", "Python"
+    if "producer" in result:
+        comparison, training = "Graphab comparison", "Training"
+    lines = []
+    if status["status"] == "unavailable":
+        missing = [name for name, key in (("Graphab JAR", "jar_found"), ("Java", "java_found")) if not status[key]]
+        lines.append(f"{comparison} unavailable ({', '.join(missing)} missing). {training} scores follow.")
+    elif status["status"] == "disabled":
+        lines.append(f"{comparison} disabled. {training} scores follow.")
+    lines.append("Plan\tSeed\tEvaluator\tPC\tGain (%)\tSeconds")
+    for row in result["plans"]:
+        seed = "-" if row["seed"] is None else str(row["seed"])
+        for name, score in row["scores"].items():
+            gain = score["gain_percent"]
+            percent = f"{gain:.6g}" if gain is not None else "undefined (empty PC is zero)"
+            lines.append(f"{row['method']}\t{seed}\t{name}\t{score['PC']:.8g}\t{percent}\t{score['seconds']:.4f}")
+    return "\n".join(lines) + "\n"
+
+
+def _publish(folder, result, table):
+    """Publish the complete table before switching the JSON that names it."""
+    content = table.encode("utf-8")
+    result["table_file"] = f"results-{sha256(content).hexdigest()}.txt"
+    with TemporaryDirectory(dir=folder) as temporary:
+        stage = Path(temporary)
+        (stage / "table.txt").write_bytes(content)
+        write_json(stage / "results.json", result)
+        (stage / "table.txt").replace(folder / result["table_file"])
+        (stage / "results.json").replace(folder / "results.json")
+
+
+def _published_checkpoint(folder, checkpoint):
+    summary = json.loads((folder / "summary.json").read_bytes())
+    if checkpoint is None:
+        checkpoint = summary["checkpoint"]
+    if not checkpoint:
+        raise ValueError("the run has no published policy checkpoint")
+    path = (folder / checkpoint).resolve()
+    if path.parent != folder / "checkpoints" or not path.is_dir():
+        raise ValueError("checkpoint must be an existing policy directory inside this run's checkpoints")
+    match = re.fullmatch(r"iteration_([0-9]+)(?:_launch_[0-9]+)?", path.name)
+    if match is None or not 1 <= (number := int(match[1])) <= summary["iterations"]:
+        raise ValueError("checkpoint does not belong to a completed iteration")
+    row = json.loads((folder / "iterations" / f"{number:04d}.json").read_bytes())
+    # Pre-continuation runs always published the ordinary iteration name.
+    published = row.get("checkpoint", f"checkpoints/iteration_{number:04d}")
+    if row["iteration"] != number or path.relative_to(folder).as_posix() != published:
+        raise ValueError("checkpoint differs from the policy published for that iteration")
+    return path
+
+
+def judge_case(
+    run_folder,
+    checkpoint=None,
+    *,
+    draws=10,
+    random_plans=3,
+    graphab_jar=None,
+    java=None,
+    require_graphab=None,
+    use_graphab=True,
+):
+    """Judge one run's policy and write results.json and its text table in the run folder.
+
+    The table_file in results.json names that judgment's table, including when
+    another judgment completes concurrently. Earlier tables remain readable.
+
+    The checkpoint defaults to the last published one. Explicit checkpoint paths
+    are relative to the run folder or absolute and must name the policy published
+    for a completed iteration. Draws and random plans use consecutive seeds starting at the run
+    seed. Both counts can be zero. Explicit Graphab paths override the run's
+    paths for the judging comparison. The training producer uses the run's settings.
+    A zero empty-plan PC makes the percentage gain undefined (JSON null).
+    Plan seconds include plan construction and both final evaluations.
+    """
+    for name, value in (("draws", draws), ("random_plans", random_plans)):
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a nonnegative integer")
+    folder = Path(run_folder).resolve()
+    settings = CaseTrainingSettings.model_validate(json.loads((folder / "settings.json").read_bytes()))
+    path = _published_checkpoint(folder, checkpoint)
+    jar, command = graphab_paths(
+        graphab_jar if graphab_jar is not None else settings.graphab_jar, java if java is not None else settings.java
+    )
+    jar_found = jar is not None and jar.is_file()
+    java_found = bool(command and shutil.which(str(command)))
+    available = jar_found and java_found
+    required = settings.require_graphab if require_graphab is None else require_graphab
+    if required and not (use_graphab and available):
+        raise ValueError("Graphab is required: enable it and supply its JAR and Java executable")
+    status = "disabled" if not use_graphab else ("found" if available else "unavailable")
+    result = {
+        "checkpoint": path.relative_to(folder).as_posix(),
+        "graphab": {"status": status, "jar_found": jar_found, "java_found": java_found},
+        "recipes": {},
+        "baseline": {},
+        "plans": [],
+    }
+    training_key = "python_training"
+    if settings.producer != "reference":
+        training_key = "training"
+        result["producer"] = settings.producer
+    module = RLModule.from_checkpoint(path.as_posix())
+    module.eval()  # pyright: ignore[reportAttributeAccessIssue]  # RLlib restores a Torch module for this run.
+    features = load_case_features(folder, settings.feature_groups)
+    with ExitStack() as stack:
+        problem = stack.enter_context(closing(case_problem_factory(settings, folder, features.identity)()))
+        env = AugurlEnv(problem, feature_function=features, scoring="end_only", reward_scale=settings.reward_scale)
+        initial = problem.initial_score
+        baseline = {training_key: initial.indicators}
+        graphab = None
+        if status == "found":
+            graphab = stack.enter_context(
+                closing(
+                    GraphabEvaluator(
+                        study_recipe(settings.distance, settings.probability), jar=jar, java=command, work_dir=folder
+                    )
+                )
+            )
+            graphab.prepare(problem)
+            baseline["graphab_study"] = graphab.evaluate(initial.state)
+        for name, indicators in baseline.items():
+            result["recipes"][name] = dict(indicators.recipe) if indicators.recipe is not None else None
+            result["baseline"][name] = _score_record(indicators, indicators.values["PC"])
+        for method, count in (("preferred_policy", 1), ("sampled_policy", draws), ("random", random_plans)):
+            for number in range(count):
+                seed = None if method == "preferred_policy" else settings.seed + number
+                started = perf_counter()
+                polygons, final = _plan(env, None if method == "random" else module, seed)
+                scores = {training_key: _score_record(final.indicators, initial.indicators.values["PC"])}
+                if graphab is not None:
+                    scores["graphab_study"] = _score_record(
+                        graphab.evaluate(final.state), baseline["graphab_study"].values["PC"]
+                    )
+                result["plans"].append(
+                    {
+                        "method": method,
+                        "seed": seed,
+                        "polygons": polygons,
+                        "scores": scores,
+                        "seconds": perf_counter() - started,
+                    }
+                )
+    table = _table(result)
+    _publish(folder, result, table)
+    print(table, end="")
+    return result

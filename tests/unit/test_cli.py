@@ -1,0 +1,74 @@
+import os
+import shutil
+import subprocess
+import sys
+from importlib.metadata import distribution
+from pathlib import Path
+
+import pytest
+
+import augurl
+from augurl.__main__ import main
+from augurl.rl import case_judging, case_training
+
+
+def _isolated_cli(tmp_path, *args):
+    # Keep just the installed package importable, even when it lives alongside
+    # optional dependencies in site-packages and the tests were copied elsewhere.
+    shutil.copytree(Path(augurl.__file__).parent, tmp_path / "augurl", ignore=shutil.ignore_patterns("__pycache__"))
+    info = tmp_path / f"augurl-{augurl.__version__}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(distribution("augurl").read_text("METADATA"), encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, "-S", "-m", "augurl", *args],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": ""},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize("command", [[], ["train"], ["judge"], ["check"]])
+def test_cli_help_without_optional_dependencies(command, tmp_path):
+    result = _isolated_cli(tmp_path, *command, "--help")
+    assert result.returncode == 0, result.stderr
+    assert "usage: python -m augurl" in result.stdout
+
+
+def test_cli_version_without_optional_dependencies(tmp_path):
+    result = _isolated_cli(tmp_path, "--version")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"augurl {augurl.__version__}\n"
+
+
+@pytest.mark.parametrize("extra, resume", [([], False), (["--continue"], True)])
+def test_train_cli_judges_effective_run_and_preserves_submitted_yaml(tmp_path, monkeypatch, extra, resume):
+    config = tmp_path / "settings.yaml"
+    content = b"case_folder: case\nbudget: 2\ndistance: 5\nhours: 1\niterations: 1\n"
+    config.write_bytes(content)
+    folder = tmp_path / "chosen"
+    operations = []
+
+    def train(settings, submitted, *, continue_run):
+        operations.append(("train", settings.case_folder, settings.run_folder, submitted, continue_run))
+        return {}
+
+    def judge(run_folder, checkpoint, **options):
+        operations.append(("judge", run_folder, checkpoint, options["draws"], options["random_plans"]))
+
+    monkeypatch.setattr(case_training, "_train_case", train)
+    monkeypatch.setattr(case_judging, "judge_case", judge)
+    assert main(["train", str(config), "--run-folder", str(folder), "--random-plans", "0", *extra]) == 0
+    assert operations == [("train", tmp_path / "case", folder, content, resume), ("judge", folder, None, 10, 0)]
+
+
+def test_judge_cli_reports_failure_on_one_line(tmp_path, monkeypatch, capsys):
+    def judge(folder, checkpoint, **options):
+        assert folder == tmp_path
+        assert checkpoint == "checkpoints/iteration_0001"
+        raise ValueError("invalid checkpoint\nmissing policy")
+
+    monkeypatch.setattr(case_judging, "judge_case", judge)
+    assert main(["judge", str(tmp_path), "--checkpoint", "checkpoints/iteration_0001"]) == 1
+    assert capsys.readouterr().err.splitlines() == ["augurl: invalid checkpoint missing policy"]

@@ -1,0 +1,188 @@
+"""Lazy scenario construction and failure accounting without a Ray runtime."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from ray.rllib.env.env_context import EnvContext
+
+from augurl.families.designation.features import designation_features
+from augurl.families.designation.habitat import HabitatEvaluator
+from augurl.families.designation.problem import designation_problem, toy_designation_problem
+from augurl.rl.callbacks import DropFailedEpisodes, DroppedEpisodeLimit, runner_episode_counts
+from augurl.rl.sampling import scenario_id_at
+from augurl.rl.train import ProblemEnv, build_ppo_config
+
+
+@pytest.fixture(autouse=True)
+def restore_torch_threads():
+    previous = torch.get_num_threads()
+    yield
+    torch.set_num_threads(previous)
+
+
+def test_million_ids_are_lazy_explicit_resets_and_completed_counts(monkeypatch):
+    built, closed = [], []
+    evaluator_ids = {}
+    monkeypatch.setattr(HabitatEvaluator, "close", lambda evaluator: closed.append(evaluator_ids[id(evaluator)]))
+
+    def factory(scenario_id):
+        built.append(scenario_id)
+        problem = toy_designation_problem(scenario_id, 40, 2)
+        evaluator_ids[id(problem.evaluator)] = scenario_id
+        return problem
+
+    ids = range(1_000_000)
+    config = build_ppo_config(
+        scenario_factory=factory, scenario_ids=ids, feature_function=designation_features, max_units=40
+    )
+    env = ProblemEnv(EnvContext(config.env_config, worker_index=2))
+    assert env.problem_ids is ids
+    assert built == [0]
+    assert not env.scenario_episodes
+    for number, explicit in enumerate((999_999, None, 7)):
+        expected = explicit if explicit is not None else scenario_id_at(42, 2, number, ids)
+        obs, info = env.reset(seed=44, options={} if explicit is None else {"scenario_id": explicit})
+        assert info == {"problem_id": expected, "scenario_id": expected, "episode_number": number}
+        assert built[-1] == expected
+        assert len(env.problems) == 1
+        while True:
+            assert env.observation_space.contains(obs)
+            obs, earned, done, truncated, _ = env.step(int(np.flatnonzero(obs["action_mask"])[0]))
+            assert np.isfinite(earned)
+            assert not truncated
+            if done:
+                break
+        assert env.scenario_episodes[expected] == 1
+        with pytest.raises(ValueError, match="ended"):
+            env.step(0)
+    assert sum(env.scenario_episodes.values()) == 3
+    assert not env.dropped_episodes
+    assert len(built) == 4
+    for options in ({"scenario_id": 1_000_000}, {"scenario_id": 1, "problem_id": 2}):
+        with pytest.raises(ValueError):
+            env.reset(options=options)
+    assert len(built) == 4
+    assert env.episode_number == 2
+    env.close()
+    assert closed == built
+    for key in ((-1, 0, 0), (0, True, 0), (0, 0, 1.5)):
+        with pytest.raises(ValueError, match="nonnegative integers"):
+            scenario_id_at(*key)
+
+
+def test_all_failed_first_steps_leave_no_samples_and_sampling_still_finishes(monkeypatch):
+    from ray.rllib.env.single_agent_env_runner import SingleAgentEnvRunner
+    from ray.rllib.execution.rollout_ops import synchronous_parallel_sample
+
+    original = HabitatEvaluator.evaluate
+
+    def fail_after_initial(evaluator, state):
+        if state.protected_units:
+            raise RuntimeError("deliberate first-step evaluation failure")
+        return original(evaluator, state)
+
+    monkeypatch.setattr(HabitatEvaluator, "evaluate", fail_after_initial)
+    config = build_ppo_config(
+        lambda: toy_designation_problem(42),
+        feature_function=designation_features,
+        hidden=8,
+        train_batch_size=4,
+        minibatch_size=4,
+    )
+    runner = SingleAgentEnvRunner(config=config, worker_index=0)
+    try:
+        group = SimpleNamespace(
+            num_remote_workers=lambda: 0,
+            local_env_runner=runner,
+            foreach_env_runner=lambda function, **kwargs: [function(runner)],
+        )
+        episodes, stats = synchronous_parallel_sample(
+            worker_set=group, max_env_steps=4, _uses_new_env_runners=True, _return_metrics=True
+        )
+        assert episodes == []
+        assert len(stats) == 4
+        assert runner_episode_counts(runner) == {"runner": 0, "completed": {0: 4}, "dropped": {0: 4}}
+        (score,) = runner.env.unwrapped.get_attr("score")
+        assert not score.plan.choices
+        with pytest.raises(DroppedEpisodeLimit, match=r"Dropped 4/4.*100.00%.*5.00%"):
+            DropFailedEpisodes().on_train_result(
+                algorithm=SimpleNamespace(config=config, env_runner_group=group), result={}
+            )
+    finally:
+        runner.stop()
+
+
+def test_end_only_failure_drops_all_unscored_steps_and_counts_one_episode(monkeypatch):
+    from ray.rllib.env.single_agent_env_runner import SingleAgentEnvRunner
+
+    calls, failed_rewards = [], []
+    original_evaluate = HabitatEvaluator.evaluate
+    original_sample = DropFailedEpisodes.on_sample_end
+
+    def fail_at_end(evaluator, state):
+        calls.append(len(state.protected_units))
+        if len(state.protected_units) == 3:
+            raise RuntimeError("deliberate final evaluation failure")
+        return original_evaluate(evaluator, state)
+
+    def inspect_failed_episode(callback, *, samples, **kwargs):
+        (episode,) = samples
+        assert episode.is_done
+        assert bool(episode.get_infos(-1)["evaluator_failed"]) is True
+        failed_rewards.extend(episode.get_rewards())
+        return original_sample(callback, samples=samples, **kwargs)
+
+    monkeypatch.setattr(HabitatEvaluator, "evaluate", fail_at_end)
+    monkeypatch.setattr(DropFailedEpisodes, "on_sample_end", inspect_failed_episode)
+    config = build_ppo_config(
+        lambda: designation_problem([[1], [1], [1]], [1, 1, 1], {"a": 3}, {"a": 1}, 3),
+        feature_function=designation_features,
+        scoring="end_only",
+        hidden=8,
+    )
+    runner = SingleAgentEnvRunner(config=config, worker_index=0)
+    try:
+        assert runner.sample(num_episodes=1) == []
+        assert calls == [0, 3]
+        assert len(failed_rewards) == 3
+        assert failed_rewards[0] == 0.0
+        assert failed_rewards[1] == 0.0
+        assert np.isnan(failed_rewards[2])
+        assert runner_episode_counts(runner) == {"runner": 0, "completed": {0: 1}, "dropped": {0: 1}}
+        (score,) = runner.env.unwrapped.get_attr("score")
+        assert len(score.plan.choices) == 2
+        assert score.state.balances["money"] == 1
+        assert score.indicators.values["habitat:a"] == 0.0
+        assert score.objective == -1.0
+    finally:
+        runner.stop()
+
+
+def test_drop_limit_uses_global_completed_counts_and_strict_boundary():
+    rows = [
+        {"runner": 1, "completed": {"a": 1}, "dropped": {"a": 1}},
+        {"runner": 2, "completed": {"b": 19}, "dropped": {}},
+    ]
+    algorithm = SimpleNamespace(
+        config=SimpleNamespace(num_env_runners=2, env_config={"max_drop_fraction": 0.05}),
+        env_runner_group=SimpleNamespace(foreach_env_runner=lambda function, **kwargs: rows),
+    )
+    callback = DropFailedEpisodes()
+    result = {}
+    callback.on_train_result(algorithm=algorithm, result=result)
+    assert result["scenario_sampling"]["completed"] == 20
+    assert result["scenario_sampling"]["dropped"] == 1
+    assert result["scenario_sampling"]["drop_share"] == 0.05
+    rows[1]["completed"]["b"] = 18
+    with pytest.raises(DroppedEpisodeLimit, match="Dropped 1/19") as stopped:
+        callback.on_train_result(algorithm=algorithm, result={})
+    assert stopped.value.statistics["completed"] == 19
+    assert stopped.value.statistics["dropped"] == 1
+    algorithm.config.env_config["max_drop_fraction"] = 0.1
+    callback.on_train_result(algorithm=algorithm, result={})
+    with pytest.raises(ValueError, match="complete_episodes"):
+        callback.on_sample_end(
+            env_runner=SimpleNamespace(config=SimpleNamespace(batch_mode="truncate_episodes")), samples=[]
+        )

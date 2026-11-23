@@ -1,0 +1,38 @@
+# The suite on a clean Linux and a clean Windows, with the locked environment.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: suite on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Install Python, the version of .python-version
+        run: uv python install
+      - name: Install the package, the rl extra and the development tools as locked
+        run: uv sync --locked --extra rl
+      # The tests are started from the environment itself, as the README asks for a training.
+      - name: Put the environment first on the path
+        shell: bash
+        run: echo "${{ github.workspace }}/.venv/${{ runner.os == 'Windows' && 'Scripts' || 'bin' }}" >> "$GITHUB_PATH"
+      - name: Run the suite (lint, format and types are tests of it)
+        run: python -m pytest tests -q -p no:cacheprovider

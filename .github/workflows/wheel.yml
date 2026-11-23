@@ -1,0 +1,51 @@
+# A wheel is built, installed into a fresh environment outside the repository, and tried.
+name: wheel
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheel:
+    name: wheel on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      FRESH: ${{ runner.temp }}/fresh
+      FRESH_BIN: ${{ runner.temp }}/fresh/${{ runner.os == 'Windows' && 'Scripts' || 'bin' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Build the wheel
+        run: uv build --wheel --out-dir dist
+      - name: Make a fresh environment outside the repository
+        run: uv venv --python 3.11 "$FRESH"
+      # PyTorch's build for the CPU alone, from PyTorch's own index; the package computes on the CPU.
+      - name: Install PyTorch for the CPU
+        run: uv pip install --python "$FRESH" torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install the wheel with the rl extra
+        run: uv pip install --python "$FRESH" "$(ls dist/augurl-*.whl)[rl]"
+      - name: Show which auguRL is installed, from outside the repository
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$FRESH_BIN/python" -c "import augurl, importlib.metadata as m; print(m.version('augurl'), augurl.__file__)"
+      - name: Run the self-test
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$FRESH_BIN/python" -m augurl check --without-graphab
