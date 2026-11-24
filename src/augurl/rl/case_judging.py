@@ -2,8 +2,7 @@
 
 import json
 import re
-import shutil
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,12 +13,12 @@ import torch
 from ray.rllib.core.columns import Columns
 from ray.rllib.core.rl_module.rl_module import RLModule
 
-from augurl.families.connectivity import study_recipe
-from augurl.families.connectivity.graphab import GraphabEvaluator, graphab_paths
+from augurl.families.connectivity.graphab import GraphabEvaluator
+from augurl.io.plan import PLAN_SUFFIXES, write_plan
 from augurl.io.runlog import write_json
 
 from .case_features import case_problem_factory, load_case_features
-from .case_settings import CaseTrainingSettings
+from .case_settings import CaseTrainingSettings, case_graphab_tools, case_study_recipe
 from .env import AugurlEnv
 
 
@@ -83,11 +82,23 @@ def _table(result):
 
 
 def _publish(folder, result, table):
-    """Publish the complete table before switching the JSON that names it."""
+    """Publish the plan and table before switching the JSON that names them."""
     content = table.encode("utf-8")
-    result["table_file"] = f"results-{sha256(content).hexdigest()}.txt"
+    digest = sha256(content)
     with TemporaryDirectory(dir=folder) as temporary:
         stage = Path(temporary)
+        if "plans" in result:
+            polygons = next(row["polygons"] for row in result["plans"] if row["method"] == "preferred_policy")
+            case = json.loads((folder / "settings.json").read_bytes())["case_folder"]
+            staged_plan = stage / "plan.shp"
+            write_plan(case, polygons, staged_plan)
+            # Distinct plans can print identical rounded scores and timings in the table.
+            digest.update(b"\0" + json.dumps(polygons).encode("ascii"))
+            plan = folder / f"plan-{digest.hexdigest()}.shp"
+            for suffix in PLAN_SUFFIXES:
+                staged_plan.with_suffix(suffix).replace(plan.with_suffix(suffix))
+            result["plan_file"] = plan.name
+        result["table_file"] = f"results-{digest.hexdigest()}.txt"
         (stage / "table.txt").write_bytes(content)
         write_json(stage / "results.json", result)
         (stage / "table.txt").replace(folder / result["table_file"])
@@ -96,6 +107,10 @@ def _publish(folder, result, table):
 
 def _published_checkpoint(folder, checkpoint):
     summary = json.loads((folder / "summary.json").read_bytes())
+    if checkpoint == "best":
+        if not summary.get("best"):
+            raise ValueError("the run has no best policy checkpoint")
+        checkpoint = summary["best"]["checkpoint"]
     if checkpoint is None:
         checkpoint = summary["checkpoint"]
     if not checkpoint:
@@ -114,6 +129,42 @@ def _published_checkpoint(folder, checkpoint):
     return path
 
 
+def _load_policy(path):
+    module = RLModule.from_checkpoint(path.as_posix())
+    module.eval()  # pyright: ignore[reportAttributeAccessIssue]  # RLlib restores a Torch module for this run.
+    return module
+
+
+@contextmanager
+def _policy_environment(settings, folder):
+    features = load_case_features(folder, settings.feature_groups)
+    with closing(case_problem_factory(settings, folder, features.identity)()) as problem:
+        env = AugurlEnv(problem, feature_function=features, scoring="end_only", reward_scale=settings.reward_scale)
+        yield problem, env
+
+
+@contextmanager
+def preferred_plan_scorer(settings):
+    """Share the case across a launch and report which checkpoint first needed it."""
+    with ExitStack() as stack:
+        env = None
+
+        def score_preferred_plan(path):
+            nonlocal env
+            module = _load_policy(path)
+            built = env is None
+            if env is None:
+                _, env = stack.enter_context(_policy_environment(settings, settings.run_folder))
+            polygons, score = _plan(env, module, None)
+            return {
+                "polygons": polygons,
+                "objective": float(score.objective),
+                "PC": float(score.indicators.values["PC"]),
+            }, built
+
+        yield score_preferred_plan
+
+
 def judge_case(
     run_folder,
     checkpoint=None,
@@ -127,10 +178,12 @@ def judge_case(
 ):
     """Judge one run's policy and write results.json and its text table in the run folder.
 
-    The table_file in results.json names that judgment's table, including when
-    another judgment completes concurrently. Earlier tables remain readable.
+    In results.json, table_file names the judgment's table and plan_file names
+    its preferred polygons as a shapefile in choice order. Earlier judgments'
+    tables and shapefiles remain readable when another judgment completes.
 
-    The checkpoint defaults to the last published one. Explicit checkpoint paths
+    The checkpoint defaults to the last published one. Pass "best" to judge the
+    highest-scoring preferred policy recorded by training. Explicit checkpoint paths
     are relative to the run folder or absolute and must name the policy published
     for a completed iteration. Draws and random plans use consecutive seeds starting at the run
     seed. Both counts can be zero. Explicit Graphab paths override the run's
@@ -144,11 +197,9 @@ def judge_case(
     folder = Path(run_folder).resolve()
     settings = CaseTrainingSettings.model_validate(json.loads((folder / "settings.json").read_bytes()))
     path = _published_checkpoint(folder, checkpoint)
-    jar, command = graphab_paths(
-        graphab_jar if graphab_jar is not None else settings.graphab_jar, java if java is not None else settings.java
-    )
-    jar_found = jar is not None and jar.is_file()
-    java_found = bool(command and shutil.which(str(command)))
+    jar, command = case_graphab_tools(settings, graphab_jar, java)
+    jar_found = jar is not None
+    java_found = command is not None
     available = jar_found and java_found
     required = settings.require_graphab if require_graphab is None else require_graphab
     if required and not (use_graphab and available):
@@ -165,22 +216,15 @@ def judge_case(
     if settings.producer != "reference":
         training_key = "training"
         result["producer"] = settings.producer
-    module = RLModule.from_checkpoint(path.as_posix())
-    module.eval()  # pyright: ignore[reportAttributeAccessIssue]  # RLlib restores a Torch module for this run.
-    features = load_case_features(folder, settings.feature_groups)
     with ExitStack() as stack:
-        problem = stack.enter_context(closing(case_problem_factory(settings, folder, features.identity)()))
-        env = AugurlEnv(problem, feature_function=features, scoring="end_only", reward_scale=settings.reward_scale)
+        module = _load_policy(path)
+        problem, env = stack.enter_context(_policy_environment(settings, folder))
         initial = problem.initial_score
         baseline = {training_key: initial.indicators}
         graphab = None
         if status == "found":
             graphab = stack.enter_context(
-                closing(
-                    GraphabEvaluator(
-                        study_recipe(settings.distance, settings.probability), jar=jar, java=command, work_dir=folder
-                    )
-                )
+                closing(GraphabEvaluator(case_study_recipe(settings), jar=jar, java=command, work_dir=folder))
             )
             graphab.prepare(problem)
             baseline["graphab_study"] = graphab.evaluate(initial.state)

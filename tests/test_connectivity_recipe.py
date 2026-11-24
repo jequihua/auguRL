@@ -79,6 +79,41 @@ def test_named_recipes_roundtrip_and_supported_evaluators(tmp_path):
     assert ConnectivityRecipe.from_mapping(json.loads(json.dumps(numpy_values.to_mapping()))) == agreement
 
 
+def test_block_size_and_pixel_recipe_mapping():
+    pixel = training_recipe(100, 0.01, min_probability=0.001)
+    expected = {
+        "kernel_distance": 100.0,
+        "kernel_probability": 0.01,
+        "patches": "pixel",
+        "patch_neighbourhood": 8,
+        "maxsize": None,
+        "minarea": None,
+        "movement_neighbourhood": 8,
+        "metric": "PC",
+        "link_set": "complete",
+        "max_cost": None,
+        "graph_threshold": None,
+        "save_paths": False,
+        "within_patch_travel": False,
+        "min_probability": 0.001,
+        "nodata_value": -32768,
+    }
+    assert pixel.to_mapping() == expected
+    assert ConnectivityRecipe.from_mapping(expected) == pixel
+    block = replace(pixel, patches="block", block_size=np.int64(1))
+    block_mapping = {**expected, "patches": "block", "block_size": 1}
+    assert block.to_mapping() == block_mapping
+    assert ConnectivityRecipe.from_mapping(json.loads(json.dumps(block.to_mapping()))) == block
+    for size in (None, False, True, 0, -1, 1.0, 2.5, "2"):
+        with pytest.raises(ValueError, match="block_size"):
+            replace(block, block_size=size)
+    for patches, maxsize in (("pixel", None), ("merged", None), ("maxsize", 10)):
+        with pytest.raises(ValueError, match="block_size"):
+            replace(block, patches=patches, maxsize=maxsize)
+    with pytest.raises(ValueError, match="maxsize"):
+        replace(block, maxsize=10)
+
+
 def test_invalid_recipe_values_and_unsupported_fields_are_named():
     recipe = agreement_recipe(8, 0.5)
     bad_values = (

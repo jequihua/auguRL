@@ -1,7 +1,9 @@
 """Validated settings for training a restoration policy on one case folder."""
 
+import shutil
 from collections.abc import Collection, Mapping
 from copy import deepcopy
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Literal
@@ -20,10 +22,12 @@ from pydantic import (
 
 from augurl.evaluate import EVALUATORS, Evaluator
 from augurl.families.connectivity.features import RestorationFeatures
-from augurl.families.connectivity.recipe import study_recipe, training_recipe
+from augurl.families.connectivity.graphab import graphab_paths
+from augurl.families.connectivity.recipe import ConnectivityRecipe, study_recipe, training_recipe
 from augurl.io.config import PPOSettings, validate_sample_timeout
 
 _BUILTIN_PRODUCERS = ("reference", "graphab")
+_PositiveCost = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
 class _CaseSettingsLoader(yaml.SafeLoader):
@@ -64,7 +68,10 @@ class CaseTrainingSettings(PPOSettings):
 
     ``probability`` is the probability at the dispersal distance (0.01).
     ``cutoff`` drops pairs below that probability (0.001, or 0 for exact
-    evaluation). ``seed`` defaults to 42 and must fit in an unsigned 32-bit
+    evaluation). ``patches`` defaults to one patch per habitat pixel.
+    With ``patches="block"``, ``block_size`` gives the grid width in cells.
+    Optional ``min_patch_area`` gives the minimum retained patch area in hectares.
+    ``seed`` defaults to 42 and must fit in an unsigned 32-bit
     integer. On the first launch, seed plus the number of workers must also
     fit. Later launches derive their own worker seeds. ``feature_groups`` defaults to
     geometry, surroundings, plan_surroundings and first_gain. Plan is always
@@ -79,7 +86,8 @@ class CaseTrainingSettings(PPOSettings):
     ('initial_objective') divides the reward by the objective of the empty
     plan. ``sample_timeout_s`` limits the wait for a remote sampling worker
     to 1 through 604800 seconds (default 1800). ``log_level`` ('ERROR')
-    sets RLlib's logging level.
+    sets RLlib's logging level. Set ``best_policy_every`` to a positive
+    interval in iterations to score the preferred plan and track the best policy.
 
     ``producer`` selects the Python training scorer (``reference``, the
     default), ``graphab`` under the study recipe, or a producer class named
@@ -88,6 +96,11 @@ class CaseTrainingSettings(PPOSettings):
     constructs that class. Its constructor receives the JSON
     mapping ``producer_options`` as keyword arguments (default empty).
     Both built-in producers take no options.
+
+    Judging and the graphab producer use planar links by default. Set
+    ``graphab_link_set="complete"`` to consider all pairs. In cost units,
+    ``graphab_max_cost`` defaults to 300 and ``graphab_threshold`` defaults
+    to the dispersal distance ("distance"). Use "none" to remove either limit.
 
     Judging and the graphab producer take the JAR from ``graphab_jar``, then
     ``AUGURL_GRAPHAB_JAR``. They take Java from ``java``, then ``AUGURL_JAVA``, then
@@ -103,7 +116,14 @@ class CaseTrainingSettings(PPOSettings):
     distance: float = Field(gt=0, allow_inf_nan=False)
     probability: float = Field(default=0.01, gt=0, lt=1, allow_inf_nan=False)
     cutoff: float = Field(default=0.001, ge=0, lt=1, allow_inf_nan=False)
+    patches: Literal["pixel", "block"] = "pixel"
+    block_size: int | None = Field(default=None, ge=1)
+    min_patch_area: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    graphab_link_set: Literal["planar", "complete"] = "planar"
+    graphab_max_cost: _PositiveCost | Literal["none"] = 300.0
+    graphab_threshold: _PositiveCost | Literal["distance", "none"] = "distance"
     iterations: int = Field(gt=0)
+    best_policy_every: int | None = Field(default=None, ge=1)
     hours: float = Field(gt=0, allow_inf_nan=False)
     seed: int = Field(default=42, ge=0, lt=2**32)
     feature_groups: tuple[str, ...] = ("geometry", "surroundings", "plan_surroundings", "first_gain")
@@ -176,6 +196,10 @@ class CaseTrainingSettings(PPOSettings):
 
     @model_validator(mode="after")
     def _compatible_settings(self):
+        if self.min_patch_area is not None and self.patches != "block":
+            raise ValueError("min_patch_area requires patches='block'")
+        if (self.patches == "block") != (self.block_size is not None):
+            raise ValueError("block_size is required only with patches='block'")
         if self.minibatch_size > self.train_batch_size:
             raise ValueError("minibatch_size must not exceed train_batch_size")
         # Validate construction before the first run file is written. Each
@@ -214,6 +238,28 @@ class CaseTrainingSettings(PPOSettings):
         return cls.model_validate(values, context=path.parent)
 
 
+def case_graphab_tools(settings, jar=None, java=None):
+    """Find the comparison tools using command-line overrides and the case settings."""
+    jar, command = graphab_paths(settings.graphab_jar if jar is None else jar, settings.java if java is None else java)
+    return jar if jar is not None and jar.is_file() else None, command if command and shutil.which(command) else None
+
+
+def case_study_recipe(settings: CaseTrainingSettings) -> ConnectivityRecipe:
+    """Return the Graphab recipe shared by case training and judging."""
+    threshold = settings.graphab_threshold
+    if threshold == "distance":
+        threshold = settings.distance
+    return replace(
+        study_recipe(settings.distance, settings.probability),
+        patches=settings.patches,
+        block_size=settings.block_size,
+        minarea=settings.min_patch_area,
+        link_set=settings.graphab_link_set,
+        max_cost=None if settings.graphab_max_cost == "none" else settings.graphab_max_cost,
+        graph_threshold=None if threshold == "none" else threshold,
+    )
+
+
 def build_case_producer(settings: CaseTrainingSettings) -> Evaluator:
     """Construct a fresh, unprepared evaluator from the case settings."""
     name = settings.producer
@@ -222,8 +268,11 @@ def build_case_producer(settings: CaseTrainingSettings) -> Evaluator:
             raise TypeError(f"producer_options must be empty for {name!r}")
         if name == "reference":
             recipe = training_recipe(settings.distance, settings.probability, min_probability=settings.cutoff)
+            recipe = replace(
+                recipe, patches=settings.patches, block_size=settings.block_size, minarea=settings.min_patch_area
+            )
             return EVALUATORS[name](recipe)  # pyright: ignore[reportCallIssue]  # The reference factory accepts its recipe.
-        recipe = study_recipe(settings.distance, settings.probability)
+        recipe = case_study_recipe(settings)
         return EVALUATORS[name](
             recipe,  # pyright: ignore[reportCallIssue]  # The registry erases Graphab's constructor signature.
             jar=settings.graphab_jar,

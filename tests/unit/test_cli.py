@@ -29,7 +29,7 @@ def _isolated_cli(tmp_path, *args):
     )
 
 
-@pytest.mark.parametrize("command", [[], ["train"], ["judge"], ["check"]])
+@pytest.mark.parametrize("command", [[], ["train"], ["judge"], ["agree"], ["check"]])
 def test_cli_help_without_optional_dependencies(command, tmp_path):
     result = _isolated_cli(tmp_path, *command, "--help")
     assert result.returncode == 0, result.stderr
@@ -72,3 +72,54 @@ def test_judge_cli_reports_failure_on_one_line(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(case_judging, "judge_case", judge)
     assert main(["judge", str(tmp_path), "--checkpoint", "checkpoints/iteration_0001"]) == 1
     assert capsys.readouterr().err.splitlines() == ["augurl: invalid checkpoint missing policy"]
+
+
+@pytest.mark.parametrize(
+    "have_jar, have_java, message",
+    [
+        (True, False, "Java missing"),
+        (False, True, "Graphab JAR missing"),
+        (False, False, "Graphab JAR missing, Java missing"),
+    ],
+)
+def test_agree_reports_missing_tools_before_loading_case(tmp_path, capsys, have_jar, have_java, message):
+    config = tmp_path / "settings.yaml"
+    config.write_text("case_folder: case\nrun_folder: run\nbudget: 2\ndistance: 5\nhours: 1\niterations: 1\n")
+    jar = tmp_path / "comparison.jar"
+    if have_jar:
+        jar.touch()
+    java = sys.executable if have_java else str(tmp_path / "missing-java")
+    output = tmp_path / "result.json"
+    assert main(["agree", str(config), "--output", str(output), "--graphab-jar", str(jar), "--java", java]) == 1
+    assert capsys.readouterr().err.splitlines() == [f"augurl: {message}"]
+    assert not output.exists()
+
+
+def test_agree_default_plan_count(tmp_path, capsys, monkeypatch):
+    from augurl.rl import case_agreement
+
+    def agree(settings, output, *, plans, graphab_jar, java):
+        assert (settings, output, plans, graphab_jar, java) == (
+            tmp_path / "case.yaml",
+            tmp_path / "out.json",
+            30,
+            None,
+            None,
+        )
+        return {"spearman": 1, "same_best_plan": True, "one_exchange": 12 / (30 * 899)}
+
+    monkeypatch.setattr(case_agreement, "agree_case", agree)
+    assert main(["agree", str(tmp_path / "case.yaml"), "--output", str(tmp_path / "out.json")]) == 0
+    assert "spearman" in capsys.readouterr().out
+
+
+def test_agree_refuses_short_sample_and_preserves_existing_file(tmp_path, capsys):
+    output = tmp_path / "result.json"
+    args = ["agree", str(tmp_path / "settings.yaml"), "--output", str(output)]
+    assert main([*args, "--plans", "2"]) == 1
+    assert "at least 3" in capsys.readouterr().err
+    assert not output.exists()
+    output.write_bytes(b"original result")
+    assert main(args) == 1
+    assert "already exists" in capsys.readouterr().err
+    assert output.read_bytes() == b"original result"

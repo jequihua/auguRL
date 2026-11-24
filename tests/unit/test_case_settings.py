@@ -1,8 +1,11 @@
+from dataclasses import replace
+
 import pytest
 import yaml
 
+from augurl.families.connectivity import study_recipe, training_recipe
 from augurl.io import PPOSettings
-from augurl.rl.case_settings import CaseTrainingSettings
+from augurl.rl.case_settings import CaseTrainingSettings, build_case_producer, case_study_recipe
 from augurl.rl.case_training import train_case
 
 
@@ -19,9 +22,85 @@ def test_case_training_defaults(required):
     ppo.update(reward_scale="initial_objective", sample_timeout_s=1800.0)
     assert settings.model_dump(include=set(ppo)) == ppo
     assert settings.seed == 42
+    assert settings.best_policy_every is None
+    assert CaseTrainingSettings(**required, best_policy_every=None).best_policy_every is None
     assert settings.probability == 0.01
     assert settings.cutoff == 0.001
+    assert settings.patches == "pixel"
+    assert settings.block_size is None
+    assert settings.min_patch_area is None
     assert settings.feature_groups == ("geometry", "surroundings", "plan_surroundings", "first_gain")
+
+
+@pytest.mark.parametrize("producer", ["reference", "graphab"])
+@pytest.mark.parametrize(
+    "patches, size, options, expected_links",
+    [
+        ("pixel", None, {}, {}),
+        ("block", 1, {}, {}),
+        ("block", 3, {}, {}),
+        (
+            "block",
+            3,
+            dict(graphab_link_set="complete", graphab_max_cost="none", graphab_threshold="none"),
+            dict(link_set="complete", max_cost=None, graph_threshold=None),
+        ),
+        ("pixel", None, dict(graphab_max_cost=12, graphab_threshold=2.5), dict(max_cost=12.0, graph_threshold=2.5)),
+    ],
+)
+def test_patch_settings_reach_builtin_recipes(required, producer, patches, size, options, expected_links):
+    settings = CaseTrainingSettings(**required, producer=producer, patches=patches, block_size=size, **options)
+    study = replace(
+        study_recipe(settings.distance, settings.probability), patches=patches, block_size=size, **expected_links
+    )
+    training = training_recipe(settings.distance, settings.probability, min_probability=settings.cutoff)
+    reference = replace(training, patches=patches, block_size=size)
+    assert case_study_recipe(settings).to_mapping() == study.to_mapping()
+    scorer = build_case_producer(settings)
+    try:
+        assert scorer.recipe.patches == patches
+        assert scorer.recipe.block_size == size
+        expected = study if producer == "graphab" else reference
+        assert scorer.recipe.to_mapping() == expected.to_mapping()
+    finally:
+        scorer.close()
+
+
+@pytest.mark.parametrize(
+    "options, field",
+    [
+        (dict(patches="merged"), "patches"),
+        (dict(patches="block"), "block_size"),
+        (dict(patches="block", block_size=None), "block_size"),
+        (dict(block_size=3), "block_size"),
+        (dict(patches="block", block_size=0), "block_size"),
+        (dict(patches="block", block_size=True), "block_size"),
+        (dict(patches="block", block_size=1.5), "block_size"),
+    ],
+)
+def test_invalid_patch_settings(required, options, field):
+    with pytest.raises(ValueError, match=field):
+        CaseTrainingSettings(**required, **options)
+
+
+@pytest.mark.parametrize("minimum", [None, 0.02])
+def test_block_minimum_area_reaches_training_and_judging_recipes(required, minimum):
+    for name in ("reference", "graphab"):
+        settings = CaseTrainingSettings(
+            **required, producer=name, patches="block", block_size=3, min_patch_area=minimum
+        )
+        assert case_study_recipe(settings).minarea == minimum
+        scorer = build_case_producer(settings)
+        try:
+            assert scorer.recipe.minarea == minimum
+        finally:
+            scorer.close()
+
+
+@pytest.mark.parametrize("value", [0, -0.1, float("nan"), float("inf"), True, "0.02"])
+def test_block_minimum_area_must_be_positive_and_finite(required, value):
+    with pytest.raises(ValueError, match="min_patch_area"):
+        CaseTrainingSettings(**required, patches="block", block_size=3, min_patch_area=value)
 
 
 def test_yaml_anchors_relative_paths_and_preserves_absolute_paths(required, tmp_path):
@@ -64,7 +143,14 @@ def test_yaml_anchors_relative_paths_and_preserves_absolute_paths(required, tmp_
         ("probability", 1),
         ("cutoff", -0.1),
         ("cutoff", 1),
+        ("min_patch_area", 0.01),
+        ("graphab_link_set", "other"),
+        ("graphab_max_cost", "distance"),
+        ("graphab_threshold", "other"),
         ("iterations", 0),
+        ("best_policy_every", 0),
+        ("best_policy_every", 1.5),
+        ("best_policy_every", True),
         ("hours", 0),
         ("hours", float("nan")),
         ("seed", -1),
@@ -83,6 +169,13 @@ def test_yaml_anchors_relative_paths_and_preserves_absolute_paths(required, tmp_
 def test_invalid_setting_is_named(required, field, value):
     with pytest.raises(ValueError, match=field):
         CaseTrainingSettings(**dict(required, **{field: value}))
+
+
+@pytest.mark.parametrize("field", ["graphab_max_cost", "graphab_threshold"])
+@pytest.mark.parametrize("value", [True, False, None, 0, -1, float("nan"), float("inf"), "2.5"])
+def test_graphab_link_limits_refuse_invalid_values(required, field, value):
+    with pytest.raises(ValueError, match=field):
+        CaseTrainingSettings(**required, **{field: value})
 
 
 def test_fresh_run_rejects_worker_seed_overflow_before_creating_folder(required):

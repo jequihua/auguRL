@@ -1,5 +1,6 @@
 """Lazy scenario construction and failure accounting without a Ray runtime."""
 
+from contextlib import closing
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,6 +21,26 @@ def restore_torch_threads():
     previous = torch.get_num_threads()
     yield
     torch.set_num_threads(previous)
+
+
+@pytest.mark.parametrize("problem_count", [1, 2])
+def test_fixed_problems_report_empty_plan_scores_at_the_first_episode_end(problem_count):
+    def factory():
+        return [designation_problem([[1], [1]], [1, 1], {"a": 2}, {"a": 1}, 2) for _ in range(problem_count)]
+
+    with closing(ProblemEnv({"problem_factory": factory})) as env:
+        for episode_number in range(2):
+            _, info = env.reset()
+            assert "scores_empty_plan" not in info
+            _, _, done, _, info = env.step(0)
+            assert not done
+            assert "scores_empty_plan" not in info
+            _, _, done, _, info = env.step(1)
+            assert done
+            if episode_number == 0:
+                assert info["scores_empty_plan"] == problem_count
+            else:
+                assert "scores_empty_plan" not in info
 
 
 def test_million_ids_are_lazy_explicit_resets_and_completed_counts(monkeypatch):
@@ -49,7 +70,8 @@ def test_million_ids_are_lazy_explicit_resets_and_completed_counts(monkeypatch):
         assert len(env.problems) == 1
         while True:
             assert env.observation_space.contains(obs)
-            obs, earned, done, truncated, _ = env.step(int(np.flatnonzero(obs["action_mask"])[0]))
+            obs, earned, done, truncated, info = env.step(int(np.flatnonzero(obs["action_mask"])[0]))
+            assert "scores_empty_plan" not in info
             assert np.isfinite(earned)
             assert not truncated
             if done:
@@ -131,6 +153,8 @@ def test_end_only_failure_drops_all_unscored_steps_and_counts_one_episode(monkey
         (episode,) = samples
         assert episode.is_done
         assert bool(episode.get_infos(-1)["evaluator_failed"]) is True
+        assert episode.get_infos(-1)["scores"] == 1
+        assert episode.get_infos(-1)["scores_empty_plan"] == 1
         failed_rewards.extend(episode.get_rewards())
         return original_sample(callback, samples=samples, **kwargs)
 

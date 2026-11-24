@@ -12,7 +12,7 @@ from augurl.io.runlog import write_json
 
 from .case_settings import CaseTrainingSettings
 
-_LAUNCH_SETTINGS = {"iterations", "hours", "num_env_runners", "sample_timeout_s", "log_level"}
+_LAUNCH_SETTINGS = {"iterations", "hours", "num_env_runners", "sample_timeout_s", "log_level", "best_policy_every"}
 
 
 @contextmanager
@@ -89,7 +89,7 @@ def start_launch(settings, summary, submitted):
     launch = {
         "launch": number,
         "augurl_version": __version__,
-        "settings": settings.model_dump(include=_LAUNCH_SETTINGS),
+        "settings": settings.model_dump(include=_LAUNCH_SETTINGS, exclude_none=True),
         "limit_hours": settings.hours,
         "elapsed_hours": 0.0,
         "elapsed_hours_complete": False,
@@ -119,8 +119,8 @@ def start_launch(settings, summary, submitted):
     return launch
 
 
-def save_iteration(algo, folder, launch, iteration, row):
-    """Finish both Ray saves before publishing the record; the summary commits all three."""
+def save_checkpoints(algo, folder, launch, iteration):
+    """Save both Ray checkpoints before publishing the iteration that uses them."""
     state = f"s/{launch}-{iteration}"
     state_path = folder / state
     state_path.mkdir(parents=True)
@@ -137,8 +137,4 @@ def save_iteration(algo, folder, launch, iteration, row):
         module.mkdir()
         algo.get_module().save_to_path(module.as_posix())
         module.rename(checkpoint)
-    record = f"iterations/{iteration:04d}.json"
-    policy_path = checkpoint.relative_to(folder).as_posix()
-    row["checkpoint"] = policy_path
-    write_json(folder / record, row)
-    return {"checkpoint": policy_path, "state_checkpoint": state, "last_record": record}
+    return {"checkpoint": checkpoint.relative_to(folder).as_posix(), "state_checkpoint": state}

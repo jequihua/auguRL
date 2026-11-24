@@ -1,6 +1,6 @@
 import json
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import pytest
 from training_child import report_ray_starts, run_training_child
 
+from augurl.io.runlog import write_json
 from augurl.io.synthetic import write_synthetic_case
 from augurl.rl.case_settings import CaseTrainingSettings
 from augurl.rl.case_training import run_iterations, train_case
@@ -44,6 +45,64 @@ def test_time_rule_keeps_only_eligible_iterations(tmp_path, clock, started, publ
     assert algo.save_to_path.call_count == published
     assert summary["iterations"] == published
     assert len(list((tmp_path / "iterations").iterdir())) == published
+
+
+@pytest.mark.parametrize("limit_seconds", [30, 75])
+def test_periodic_policy_scoring_time_counts_towards_admission(tmp_path, monkeypatch, limit_seconds):
+    folder = tmp_path
+    (folder / "iterations").mkdir()
+    settings = SimpleNamespace(run_folder=folder, hours=limit_seconds / 3600, iterations=3, best_policy_every=2)
+    summary = {"iterations": 0, "launches": [{"launch": 1}]}
+    now = 0
+
+    def write_record(path, data):
+        nonlocal now
+        if path.name == "summary.json" and data.get("in_progress_iteration") is not None:
+            now += 2
+        write_json(path, data)
+
+    def train():
+        nonlocal now
+        now += 4
+
+    def save_policy(path):
+        nonlocal now
+        (Path(path) / "saved").touch()
+        now += 2
+
+    def score_preferred(path):
+        nonlocal now
+        assert path == folder / "checkpoints/iteration_0002"
+        assert (path / "saved").is_file()
+        assert not (folder / "iterations/0002.json").exists()
+        pending = json.loads((folder / "summary.json").read_bytes())
+        assert pending["iterations"] == 1
+        assert "best" not in pending
+        now += 30
+        return {"polygons": [2, 1], "objective": 0.75, "PC": 0.75}, False
+
+    monkeypatch.setattr("augurl.rl.case_training.monotonic", lambda: now)
+    monkeypatch.setattr("augurl.rl.case_training.write_json", write_record)
+    monkeypatch.setattr("augurl.rl.case_training.preferred_plan_scorer", lambda settings: nullcontext(score_preferred))
+    monkeypatch.setattr(
+        "augurl.rl.case_training.iteration_record", lambda result, iteration, seconds: {"seconds": seconds}
+    )
+    algo = Mock()
+    algo.train.side_effect = train
+    algo.get_module.return_value.save_to_path.side_effect = save_policy
+
+    assert run_iterations(algo, settings, 0, summary) == "deadline_admission_reserve"
+    assert algo.train.call_count == 2
+    assert summary["iterations"] == 2
+    first = json.loads((folder / "iterations/0001.json").read_bytes())
+    second = json.loads((folder / "iterations/0002.json").read_bytes())
+    assert "preferred_plan" not in first
+    assert first["seconds"] == 4
+    assert second["seconds"] == 34
+    assert second["scores_empty_plan"] == 0
+    assert second["preferred_plan"] == {"polygons": [2, 1], "objective": 0.75, "PC": 0.75}
+    assert summary["longest_iteration_seconds"] == 34
+    assert summary["best"] == {"iteration": 2, "objective": 0.75, "checkpoint": second["checkpoint"]}
 
 
 def test_linux_ray_socket_root_is_independent_of_long_run_folder(tmp_path):

@@ -214,10 +214,12 @@ def test_failed_evaluation_leaves_the_episode_unchanged_and_close_delegates():
     evaluator.fail = True
     with pytest.raises(RuntimeError, match="evaluation failed"):
         env.step(1)
+    assert env.episode_score_requests == 1
     assert env.score is before
     assert env.plan == Plan()
     evaluator.fail = False
     env.step(1)
+    assert env.episode_score_requests == 2
     assert env.plan == Plan({("restore", 1)})
     env.close()
     assert evaluator.closed == 1

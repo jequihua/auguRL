@@ -18,12 +18,13 @@ from augurl.rl.case_metrics import (
 )
 
 
-def episode(rewards, *, failed=False):
+def episode(rewards, *, failed=False, **counts):
+    last_info = {"evaluator_failed": failed, **counts}
     return SingleAgentEpisode(
         observations=[0] * (len(rewards) + 1),
         actions=[0] * len(rewards),
         rewards=rewards,
-        infos=[{} for _ in rewards] + [{"evaluator_failed": failed}],
+        infos=[{} for _ in rewards] + [last_info],
         terminated=not failed,
         truncated=failed,
         len_lookback_buffer=0,
@@ -38,11 +39,15 @@ def test_iteration_uses_only_delivered_samples_and_excludes_failed_returns():
     for iteration, (samples, dropped_answer, expected) in enumerate(
         [
             (
-                [episode([1.0, 2.0]), episode([5.0]), episode([float("nan")], failed=True)],
-                [episode([90.0])],
-                (4, 2, 3.0, 4.0, 5.0, 1),
+                [
+                    episode([1.0, 2.0], scores=2, scores_empty_plan=1),
+                    episode([5.0]),
+                    episode([float("nan")], failed=True, scores=1, scores_empty_plan=1),
+                ],
+                [episode([90.0], scores=1, scores_empty_plan=1)],
+                (4, 3, 2, 2, 3.0, 4.0, 5.0, 1),
             ),
-            ([episode([-4.0])], [episode([70.0])], (1, 1, -4.0, -4.0, -4.0, 0)),
+            ([episode([-4.0])], [episode([70.0], scores=1)], (1, 0, 0, 1, -4.0, -4.0, -4.0, 0)),
         ],
         start=1,
     ):
@@ -52,7 +57,7 @@ def test_iteration_uses_only_delivered_samples_and_excludes_failed_returns():
             answers.append(logger.reduce())
         learner.aggregate(answers[:1], key="env_runners")
         result = learner.reduce(compile=True)
-        steps, count, low, mean, high, dropped = expected
+        steps, scores, empty_plan_scores, count, low, mean, high, dropped = expected
         result["env_runners"]["num_env_steps_sampled"] = steps
         result["learners"] = {"__all_modules__": {"num_env_steps_trained": 10}}
         result["fault_tolerance"] = {"num_env_runners_dropped_lifetime": iteration}
@@ -60,6 +65,8 @@ def test_iteration_uses_only_delivered_samples_and_excludes_failed_returns():
         row = iteration_record(result, iteration, 0.25)
         assert len(samples) == count
         assert row["steps_sampled_iteration"] == steps
+        assert row["scores"] == scores
+        assert row["scores_empty_plan"] == empty_plan_scores
         assert row["returned_episodes"] == count
         assert row["episode_return_min"] == low
         assert row["episode_return_mean"] == mean
@@ -68,6 +75,9 @@ def test_iteration_uses_only_delivered_samples_and_excludes_failed_returns():
         assert row["rllib_worker_answers_dropped_lifetime"] == iteration
         assert row["dropped_episodes_iteration"] == dropped
         assert row["dropped_episodes"] == 1
+
+    del result["env_runners"]["case_returns"]["scores_empty_plan"]
+    assert iteration_record(result, iteration, 0.25)["scores_empty_plan"] == 0
 
 
 @pytest.fixture

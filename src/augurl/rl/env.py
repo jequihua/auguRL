@@ -76,6 +76,8 @@ class AugurlEnv(gym.Env):
     function) always describe the current plan. ``score.indicators`` and
     ``score.objective`` describe the last scored plan, which remains the empty
     plan until the final step in end-only mode.
+    ``episode_score_requests`` counts all scoring requests since the last reset,
+    including requests that raised an error.
 
     ``reward_scale="static"`` keeps the problem's fixed scale by default.
     ``"initial_objective"`` instead divides gains by the empty-plan objective,
@@ -176,6 +178,7 @@ class AugurlEnv(gym.Env):
         self.score: Score | None = None
         self.scenario_episodes = Counter()
         self.dropped_episodes = Counter()
+        self.episode_score_requests = 0
         self._episode_done = False
 
     def _reward_scale_for(self, problem):
@@ -308,6 +311,7 @@ class AugurlEnv(gym.Env):
         self.problem, self.problem_id, self.score = problem, problem_id, problem.initial_score
         self._episode_scoring = scoring
         self._episode_reward_scale = scale
+        self.episode_score_requests = 0
         self._episode_done = False
         if self.feature_function is not None:
             name = next(iter(problem.interventions))
@@ -328,6 +332,7 @@ class AugurlEnv(gym.Env):
 
     def _score_plan(self, plan):
         assert self.problem is not None
+        self.episode_score_requests += 1
         if self._episode_scoring == "end_only":
             return self.problem.score(plan, use_cache=False)
         return self.problem.score(plan, previous=self.score)

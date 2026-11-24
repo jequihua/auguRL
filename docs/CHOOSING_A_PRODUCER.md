@@ -19,8 +19,8 @@ The short names are the keys of `augurl.evaluate.EVALUATORS`.
 ## Reference or Graphab
 
 Both measure the same thing under a recipe: the kernel (a distance and
-the probability of dispersal at that distance), how cells move, and what
-is left out.
+the probability of dispersal at that distance), what a patch of habitat
+is (`BLOCK_PATCHES.md`), how cells move, and what is left out.
 
 - **`reference`** scores a plan with one more choice from the plan
   before, by looking only at the surroundings of what changed. On the
@@ -34,7 +34,9 @@ is left out.
 - Under the study recipe the two give different numbers and rank plans
   alike on the cases studied so far. So the usual way is: train and
   search with `reference`, then score the plans you report with
-  `graphab` too. Judging does this by itself when it finds Graphab.
+  `graphab` too. Judging does this by itself when it finds Graphab, and
+  `python -m augurl agree` measures for your case how alike the two
+  rank plans (README).
 
 A training with `graphab` as its producer is possible and has not been
 run or timed.

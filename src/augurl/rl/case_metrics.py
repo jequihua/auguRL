@@ -76,6 +76,11 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
 
     def on_sample_end(self, *, env_runner, samples, metrics_logger, **kwargs):
         steps = sum(len(episode) for episode in samples)
+        scores = scores_empty_plan = 0
+        for episode in samples:
+            info = episode.get_infos(-1)
+            scores += info.get("scores", 0)
+            scores_empty_plan += info.get("scores_empty_plan", 0)
         completed = len(samples)
         super().on_sample_end(env_runner=env_runner, samples=samples, **kwargs)
         returns = [float(episode.get_return()) for episode in samples]
@@ -83,7 +88,14 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
             raise ValueError("nonfinite return in a successfully scored episode")
 
         metrics_logger.log_dict(
-            {"steps": steps, "count": len(returns), "sum": sum(returns), "dropped": completed - len(returns)},
+            {
+                "steps": steps,
+                "scores": scores,
+                "scores_empty_plan": scores_empty_plan,
+                "count": len(returns),
+                "sum": sum(returns),
+                "dropped": completed - len(returns),
+            },
             key="case_returns",
             reduce="sum",
         )
@@ -120,6 +132,8 @@ def iteration_record(result, iteration, seconds):
         "iteration": iteration,
         "seconds": seconds,
         "steps_sampled_iteration": int(returns["steps"]),
+        "scores": int(returns.get("scores", 0)),
+        "scores_empty_plan": int(returns.get("scores_empty_plan", 0)),
         "returned_episodes": count,
         "episode_return_min": float(returns["min"]),
         "episode_return_mean": float(returns["sum"]) / count,

@@ -1,6 +1,7 @@
 """A refused launch preserves the durable state of the original run."""
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -16,10 +17,17 @@ from augurl.rl.case_settings import CaseTrainingSettings
 
 
 @pytest.fixture
-def completed(tmp_path, monkeypatch):
+def completed(tmp_path, monkeypatch, request):
     folder = tmp_path / "run"
     settings = CaseTrainingSettings(
-        case_folder=tmp_path / "case", run_folder=folder, budget=2, distance=6, iterations=1, hours=1, seed=2**32 - 1
+        case_folder=tmp_path / "case",
+        run_folder=folder,
+        budget=2,
+        distance=6,
+        iterations=1,
+        hours=1,
+        seed=2**32 - 1,
+        **getattr(request, "param", {}),
     )
     algorithm = MagicMock()
 
@@ -79,6 +87,63 @@ def test_refused_launch_leaves_original_run_intact(completed, resume, changes, e
     assert algorithm.train.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "completed, changes, field",
+    [
+        ({}, {"patches": "block", "block_size": 3}, "patches"),
+        ({"patches": "block", "block_size": 3}, {"block_size": 5}, "block_size"),
+        ({"patches": "block", "block_size": 3}, {"min_patch_area": 0.025}, "min_patch_area"),
+        ({}, {"graphab_link_set": "complete"}, "graphab_link_set"),
+        ({}, {"graphab_max_cost": "none"}, "graphab_max_cost"),
+        ({}, {"graphab_threshold": 6.0}, "graphab_threshold"),
+    ],
+    indirect=["completed"],
+)
+def test_continuation_refuses_changed_recipe_settings(completed, changes, field):
+    settings, _, algorithm = completed
+    with pytest.raises(ValueError) as error:
+        case_training.train_case(settings.model_copy(update=changes), continue_run=True)
+    assert str(error.value) == f"cannot change {field} when continuing a run"
+    assert algorithm.train.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "completed, link_set, max_cost, threshold",
+    [
+        ({}, "planar", 300.0, "distance"),
+        (
+            dict(graphab_link_set="complete", graphab_max_cost="none", graphab_threshold="none"),
+            "complete",
+            "none",
+            "none",
+        ),
+        (dict(graphab_max_cost=12, graphab_threshold=2.5), "planar", 12.0, 2.5),
+    ],
+    indirect=["completed"],
+)
+def test_run_persists_graphab_settings(completed, link_set, max_cost, threshold):
+    settings, _, _ = completed
+    saved = json.loads((settings.run_folder / "settings.json").read_bytes())
+    assert saved["graphab_link_set"] == link_set
+    assert saved["graphab_max_cost"] == max_cost
+    assert type(saved["graphab_max_cost"]) is type(max_cost)
+    assert saved["graphab_threshold"] == threshold
+
+
+def test_run_saved_before_patch_and_link_settings_continues(completed):
+    settings, _, algorithm = completed
+    path = settings.run_folder / "settings.json"
+    path.write_text(
+        settings.model_dump_json(
+            exclude={"patches", "block_size", "graphab_link_set", "graphab_max_cost", "graphab_threshold"}
+        )
+    )
+    resumed = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    assert resumed["iterations"] == 2
+    assert resumed["status"] == "finished"
+    assert algorithm.train.call_count == 2
+
+
 def test_partial_iteration_is_ignored_on_continuation(completed):
     settings, summary, algorithm = completed
     folder = settings.run_folder
@@ -104,6 +169,96 @@ def test_partial_iteration_is_ignored_on_continuation(completed):
     assert (folder / resumed["state_checkpoint"] / "saved").is_file()
     assert (folder / "iterations/0001.json").read_bytes() == original
     assert json.loads((folder / "iterations/0002.json").read_bytes())["launch"] == 2
+
+
+def test_continuation_reconstructs_missing_counts_from_committed_records(completed, monkeypatch):
+    settings, _, _ = completed
+    folder = settings.run_folder
+    summary = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    (folder / "settings.json").write_text(settings.model_dump_json(exclude={"best_policy_every"}))
+    for key in ("scores_first_gains", "scores_best_policy", "scores_total"):
+        summary.pop(key)
+    summary["scores_empty_plan"] = 30  # Recovery can use only committed records.
+    (folder / "summary.json").write_text(json.dumps(summary))
+
+    # Only the second of the two committed records contains a count.
+    records = folder / "iterations"
+    first = json.loads((records / "0001.json").read_bytes())
+    assert "scores" not in first
+    first.pop("scores_empty_plan")
+    (records / "0001.json").write_text(json.dumps(first))
+    second = json.loads((records / "0002.json").read_bytes())
+    (records / "0002.json").write_text(json.dumps(dict(second, scores=7, scores_empty_plan=2)))
+    (records / "0003.json").write_text(
+        json.dumps({"scores": 90, "scores_empty_plan": 10, "preferred_plan": {"objective": 0.9}})
+    )
+    make_record = case_training.iteration_record
+    monkeypatch.setattr(case_training, "iteration_record", lambda *args: dict(make_record(*args), scores=4))
+
+    resumed = case_training.train_case(settings.model_copy(update={"iterations": 3}), continue_run=True)
+    assert resumed["iterations"] == 3
+    assert resumed["scores_first_gains"] == 0
+    assert resumed["scores_best_policy"] == 0
+    assert resumed["scores_empty_plan"] == 3
+    assert resumed["scores_total"] == 14
+    assert "best" not in resumed
+    third = json.loads((records / "0003.json").read_bytes())
+    assert third["scores"] == 4
+    assert "preferred_plan" not in third
+
+
+def test_continuation_preserves_total_saved_before_empty_plan_counts(completed, monkeypatch):
+    settings, summary, _ = completed
+    folder = settings.run_folder
+    # The fixture has no counted first gains or preferred plan, only these sampled steps.
+    record_path = folder / summary["last_record"]
+    row = json.loads(record_path.read_bytes())
+    row.pop("scores_empty_plan")
+    record_path.write_text(json.dumps(dict(row, scores=6)))
+    summary.pop("scores_empty_plan")
+    summary["scores_total"] = 6
+    (folder / "summary.json").write_text(json.dumps(summary))
+
+    make_record = case_training.iteration_record
+    monkeypatch.setattr(
+        case_training, "iteration_record", lambda *args: dict(make_record(*args), scores=3, scores_empty_plan=1)
+    )
+    resumed = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    assert resumed["scores_empty_plan"] == 2
+    assert resumed["scores_total"] == 11
+
+
+def test_best_survives_lower_and_tied_scores_and_a_launch_with_scoring_off(completed, monkeypatch):
+    settings, _, _ = completed
+    folder = settings.run_folder
+    values = iter((0.2, 0.8, 0.4, 0.8))
+
+    def score_preferred(path):
+        objective = next(values)
+        return {"polygons": [1, 2], "objective": objective, "PC": objective}, False
+
+    monkeypatch.setattr(case_training, "preferred_plan_scorer", lambda settings: nullcontext(score_preferred))
+
+    def resume(iterations, every):
+        return case_training.train_case(
+            settings.model_copy(update={"iterations": iterations, "best_policy_every": every}), continue_run=True
+        )
+
+    first = resume(2, 1)
+    assert first["best"] == {"iteration": 2, "checkpoint": "checkpoints/iteration_0002", "objective": 0.2}
+    later = resume(5, 1)
+    assert later["best"] == {"iteration": 3, "checkpoint": "checkpoints/iteration_0003", "objective": 0.8}
+    final = resume(6, None)
+    assert final["best"] == later["best"]
+    assert final["scores_best_policy"] == 4
+    assert final["scores_empty_plan"] == 4
+    assert final["scores_total"] == 8
+    assert "preferred_plan" not in json.loads((folder / "iterations/0006.json").read_bytes())
+    launches = [launch["settings"] for launch in final["launches"]]
+    assert "best_policy_every" not in launches[0]
+    assert launches[1]["best_policy_every"] == 1
+    assert launches[2]["best_policy_every"] == 1
+    assert "best_policy_every" not in launches[3]
 
 
 @pytest.mark.parametrize("source", ["model", "yaml"])
@@ -146,6 +301,10 @@ def test_launch_history_preserves_both_requests(source, tmp_path, monkeypatch):
             assert main(args if number == 1 else args + ["--continue"]) == 0
         else:
             case_training.train_case(CaseTrainingSettings(**values), continue_run=number > 1)
+        summary = json.loads((folder / "summary.json").read_bytes())
+        assert summary["scores_empty_plan"] == number
+        assert summary["scores_first_gains"] == 4
+        assert summary["scores_total"] == 4 + number
         if number == 1:
             original = (folder / "settings.json").read_bytes()
 

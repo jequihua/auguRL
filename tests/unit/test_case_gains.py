@@ -17,6 +17,20 @@ from augurl.rl.case_settings import CaseTrainingSettings
 from augurl.rl.train import ProblemEnv, build_ppo_config
 
 
+def test_first_gain_count_excludes_unavailable_polygons(tmp_path, monkeypatch):
+    case = write_synthetic_case(tmp_path / "case", size=5, seed=17)
+    settings = CaseTrainingSettings(
+        case_folder=case, run_folder=tmp_path / "run", distance=10, budget=2, iterations=1, hours=1
+    )
+    available = Problem.available_actions
+    monkeypatch.setattr(Problem, "available_actions", lambda problem, plan: available(problem, plan)[:2])
+    prepare_case(settings)
+    saved = json.loads((settings.run_folder / "first_gains.json").read_bytes())
+    assert saved["unit_ids"] == [0, 1, 2, 3]
+    assert saved["scores"] == 2
+    assert saved["gains"][2:] == [0.0, 0.0]
+
+
 @pytest.mark.parametrize("relative", ["river-holdout", "ghabx-case-study-datasets/river"])
 def test_package_accepts_study_folder_names(tmp_path, relative):
     case = write_synthetic_case(tmp_path / relative, size=5, seed=17)
@@ -60,6 +74,7 @@ def test_only_the_caller_scores_singletons_for_features(tmp_path, monkeypatch, g
     assert sorted(unit for unit, _ in calls) == [0, 1, 2, 3]
     record = json.loads((settings.run_folder / "first_gains.json").read_text(encoding="utf-8"))
     assert record["unit_ids"] == [0, 1, 2, 3]
+    assert record["scores"] == len(calls)
     assert record["gain_scale"] == "relative_to_empty"
     assert record["gains"] == [dict(calls)[unit] for unit in record["unit_ids"]]
     assert len(list((settings.run_folder / "footprints").glob("*.npz"))) == 1

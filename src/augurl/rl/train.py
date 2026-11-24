@@ -68,6 +68,7 @@ class ProblemEnv(AugurlEnv):
             scoring=config.get("scoring", DEFAULT_SCORING),
             reward_scale=config.get("reward_scale", DEFAULT_REWARD_SCALE),
         )
+        self._pending_empty_plan_scores = len(self.problems) if factory is not None else 0
 
     def reset(self, *, seed=None, options=None):
         options = dict(options or {})
@@ -79,7 +80,13 @@ class ProblemEnv(AugurlEnv):
         return observation, self._scenario_info(info)
 
     def _scenario_info(self, info):
-        return dict(info, scenario_id=self.problem_id, episode_number=self.episode_number)
+        details = dict(info, scenario_id=self.problem_id, episode_number=self.episode_number)
+        if self._episode_done:
+            details["scores"] = self.episode_score_requests
+            if self._pending_empty_plan_scores:
+                details["scores_empty_plan"] = self._pending_empty_plan_scores
+                self._pending_empty_plan_scores = 0
+        return details
 
     def _score_plan(self, plan):
         try:

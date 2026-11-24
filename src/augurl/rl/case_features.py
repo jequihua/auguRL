@@ -49,7 +49,7 @@ class _CaseFeatures:
         return self._features(problem, score)
 
 
-def _load_training_problem(settings, cache_dir, identity):
+def _load_training_problem(settings, cache_dir=None, identity=None):
     producer = build_case_producer(settings)
     try:
         return load_problem(
@@ -107,13 +107,15 @@ def prepare_case(settings, *, reuse_gains=False):
         unit_ids = problem.units.ids
         assert unit_ids is not None
         gains = [0.0] * len(unit_ids)
-        for action in problem.available_actions(initial.plan):
+        actions = problem.available_actions(initial.plan)
+        for action in actions:
             singleton = problem.score(initial.plan.add(action), previous=initial)
             gains[problem.units.index(action[1])] = float(
                 (singleton.objective - initial.objective) / (initial.objective or 1.0)
             )
         empty_objective = float(initial.objective)
         record = {
+            "scores": len(actions),
             "unit_ids": unit_ids,
             "empty_objective": empty_objective,
             "gains": gains,

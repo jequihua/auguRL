@@ -1,4 +1,4 @@
-"""Train and judge restoration plans from the command line."""
+"""Train restoration policies, judge plans and compare scorers from the command line."""
 
 import argparse
 import sys
@@ -27,21 +27,30 @@ def main(argv=None):
     )
     judge = commands.add_parser("judge", help="judge a trained policy")
     judge.add_argument("run_folder", type=Path, metavar="RUN_FOLDER")
-    judge.add_argument("--checkpoint", help="checkpoint to judge (default: last)")
+    judge.add_argument("--checkpoint", help="published checkpoint path or 'best' (default: last)")
+    agree = commands.add_parser("agree", help="compare training and Graphab rankings on random plans")
+    agree.add_argument("settings", type=Path, metavar="SETTINGS", help="case training YAML")
+    agree.add_argument(
+        "--output", type=Path, required=True, metavar="FILE", help="new JSON file for the scores and rankings"
+    )
+    agree.add_argument(
+        "--plans", type=int, default=30, metavar="N", help="number of random plans, at least 3 (default: 30)"
+    )
     for command in (train, judge):
         command.add_argument("--draws", type=int, default=10, help="number of sampled policy plans")
         command.add_argument("--random-plans", type=int, default=3, help="number of random plans")
         command.add_argument(
+            "--require-graphab", action="store_true", default=None, help="fail if Graphab is unavailable"
+        )
+    for command in (train, judge, agree):
+        command.add_argument(
             "--graphab-jar",
             type=Path,
-            help="Graphab JAR for the judging comparison. The graphab producer reads graphab_jar from the settings.",
+            help="Graphab JAR for the comparison. The graphab producer reads graphab_jar from the settings.",
         )
         command.add_argument(
             "--java",
-            help="Java executable for the judging comparison. The graphab producer reads java from the settings.",
-        )
-        command.add_argument(
-            "--require-graphab", action="store_true", default=None, help="fail if Graphab is unavailable"
+            help="Java executable for the comparison. The graphab producer reads java from the settings.",
         )
     check = commands.add_parser("check", help="test the installation on a temporary case")
     check.add_argument("--without-graphab", action="store_true", help="use only the Python evaluator")
@@ -51,6 +60,18 @@ def main(argv=None):
             from augurl.rl.selftest import run_self_test
 
             run_self_test(use_graphab=not options.without_graphab)
+        elif options.command == "agree":
+            from augurl.rl.case_agreement import agree_case
+
+            result = agree_case(
+                options.settings,
+                options.output,
+                plans=options.plans,
+                graphab_jar=options.graphab_jar,
+                java=options.java,
+            )
+            for key in ("spearman", "same_best_plan", "one_exchange"):
+                print(f"{key}: {result[key]}")
         else:
             if options.draws < 0 or options.random_plans < 0:
                 raise ValueError("--draws and --random-plans must be nonnegative")

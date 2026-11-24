@@ -31,6 +31,7 @@ from augurl.families.connectivity.graphab import (
     GraphabSettings,
 )
 from augurl.families.connectivity.landscape import Restore, cell_capacity, connectivity_landscape
+from augurl.families.connectivity.reference import block_patches
 from augurl.problem import Problem
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +127,33 @@ def test_settings_refuse_contradictions():
         raise AssertionError(f"accepted {bad}")
 
 
+@pytest.mark.parametrize(("neighbours", "count"), [(4, 6), (8, 5)])
+def test_block_patch_count_raster_and_command(tmp_path, monkeypatch, neighbours, count):
+    import rasterio
+
+    habitat = np.array([[1, 0, 1, 0, 1], [0, 1, 0, 0, 0], [1, 1, 1, 1, 0]], dtype=bool)
+    labels = block_patches(habitat, 2, neighbours)
+    assert len(np.unique(labels[habitat])) == count
+    expected_land = [[1, 0, 2, 0, 1], [0, 1, 0, 0, 0], [3, 3, 4, 4, 0]]
+
+    def read_inputs(command, run):
+        assert "habitat=1,2,3,4" in command
+        assert "nomerge" in command
+        assert ("con8" in command) == (neighbours == 8)
+        with rasterio.open(run / "land.tif") as raster:
+            np.testing.assert_array_equal(raster.read(1), expected_land)
+        (run / "result.txt").write_text("PC\td\n0.1\t10\n", encoding="utf-8")
+
+    jar = tmp_path / "unused.jar"
+    jar.touch()
+    recipe = replace(agreement_recipe(10, 0.5), patches="block", block_size=2, patch_neighbourhood=neighbours)
+    with Graphab(jar, recipe=recipe, work_dir=tmp_path) as binding:
+        monkeypatch.setattr(binding, "_call", read_inputs)
+        result = binding.score(habitat, np.ones(habitat.shape))
+    assert result.patches == count
+    assert result.recipe == recipe.to_mapping()
+
+
 def test_fewer_than_two_patches_is_answered_without_graphab(tmp_path, monkeypatch):
     jar = tmp_path / "unused.jar"
     jar.touch()
@@ -135,10 +163,16 @@ def test_fewer_than_two_patches_is_answered_without_graphab(tmp_path, monkeypatc
     one[2, 3] = True
     block = np.zeros((6, 8), bool)
     block[2:4, 3:6] = True  # merged mode: one clump of six cells
+    mixed = block.copy()
+    mixed[5, 0] = True
     cases = (
         (GraphabSettings(), empty, 0.0, 0),
         (GraphabSettings(), one, 100.0, 1),
         (GraphabSettings(minarea=1.0), empty, 0.0, 0),
+        (GraphabSettings(patches="block", block_size=8, minarea=1.0), empty, 0.0, 0),
+        (GraphabSettings(patches="block", block_size=8), block, 600.0, 1),
+        (GraphabSettings(patches="block", block_size=8, minarea=0.015), mixed, 600.0, 1),
+        (GraphabSettings(patches="block", block_size=8, minarea=0.07), mixed, 0.0, 0),
         (GraphabSettings(patches="merged"), empty, 0.0, 0),
         (GraphabSettings(patches="merged"), block, 600.0, 1),
         (GraphabSettings(patches="merged", minarea=1.0), empty, 0.0, 0),
@@ -169,6 +203,31 @@ def test_fewer_than_two_patches_is_answered_without_graphab(tmp_path, monkeypatc
                 assert binding.run_count == 0
             finally:
                 evaluator.close()
+
+
+def test_minimum_area_formula_counts_only_retained_capacity(tmp_path):
+    jar = tmp_path / "unused.jar"
+    jar.touch()
+    habitat = np.array([[1, 1, 0, 1]], dtype=bool)
+    resistance = np.ones(habitat.shape)
+    settings = GraphabSettings(patches="block", block_size=4, minarea=0.015)
+    with Graphab(jar, settings=settings) as binding:
+        score = binding.score(habitat, resistance, capacity=[[2, 3, 0, 50]], cell_size=10.0)
+        assert score.patches == 1
+        assert score.commands == ()
+        assert score.value == 5**2 / 400**2
+    with Graphab(jar, settings=GraphabSettings(minarea=0.015)) as binding:
+        with pytest.raises(ValueError, match="larger than one cell"):
+            binding.score(habitat, resistance, cell_size=10.0)
+        assert binding.run_count == 0
+
+
+@pytest.mark.parametrize("cell_size, minimum", [(10.0, 0.02), (20.0, 0.08)])
+def test_equal_area_patches_are_retained_on_the_three_patch_strip(cell_size, minimum):
+    habitat = np.zeros((3, 10), bool)
+    habitat[1] = [1, 1, 1, 0, 1, 1, 0, 1, 1, 1]
+    labels = block_patches(habitat, 10, cell_size=cell_size, minarea=minimum)
+    assert sorted(np.bincount(labels.ravel())[1:]) == [2, 3, 3]
 
 
 def test_uncertain_patch_counts_are_refused_before_graphab(tmp_path, monkeypatch):

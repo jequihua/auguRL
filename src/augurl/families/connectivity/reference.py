@@ -1,4 +1,4 @@
-"""Habitat connectivity (PC and EC) with one graph node per habitat cell, in plain numpy and scipy.
+"""Habitat connectivity (PC and EC) with pixel or block patches, in numpy and scipy.
 
 What it computes
     N  = sum over all ordered pairs of cells (i, j), i == j included, of
@@ -11,6 +11,14 @@ What it computes
     resistance is NaN cannot be entered. These are the rules of Graphab 2.8.8 for single-cell
     patches with a complete link set; the tests compare the results with stored Graphab output.
 
+    With block patches, the cell in row r and column c belongs to block (r // block_size,
+    c // block_size), counted from the first row and column of the raster. Habitat cells
+    touching by 8 neighbours within one block form a patch. A patch never crosses a block.
+    Its capacity is the sum of its cells' capacities. The same ordered-pair sum over habitat
+    cells applies, with a step between two cells of the same patch costing zero. A block
+    size of one gives the pixel score when no minimum patch area is set. A patch
+    below the minimum contributes no capacity and its steps cost ordinary resistance.
+
 Two entry points
     connectivity(...)         score one landscape
     connectivity_change(...)  change in N between two landscapes, searching only around what changed
@@ -19,8 +27,10 @@ FixedGraph, for many capacity vectors on one landscape, lives in fixed_graph.py.
 
 Cutoff
     With min_probability > 0, pairs whose probability exp(-alpha * d) is below it count as zero.
-    N is then too low by at most min_probability * (total capacity)**2, and large rasters become
-    affordable because every search stays local. With min_probability = 0 the result is exact.
+    N is then too low by at most min_probability * (total capacity)**2. Full pixel scores can crop
+    the search by the lowest resistance. Full block scores search the whole grid because travel
+    inside a patch is free. A block update finds the affected sources by cost on both patch graphs.
+    With min_probability = 0 the result is exact.
 
 Inputs are plain arrays of one shape: capacity (>= 0, e.g. habitat area per cell in m2, 0 where there
 is no habitat) and resistance (> 0, NaN for barriers). Nothing here knows about files, plans or learning.
@@ -31,12 +41,14 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from numbers import Integral
 
 import numpy as np
+from scipy import ndimage
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from .recipe import RecipeSettings, training_recipe
+from .recipe import ConnectivityRecipe, RecipeSettings
 
 DIAGONAL = 1.4142136  # Graphab's diagonal step factor (not the exact square root of 2)
 DISTANCE_BLOCK_SIZE = 20_000_000
@@ -84,14 +96,70 @@ class Connectivity:
 
 
 # --------------------------------------------------------------------------------------- public
+def block_codes(shape, block_size):
+    """Four land codes distinguish every block from all eight of its neighbours."""
+    if isinstance(block_size, bool) or not isinstance(block_size, Integral) or block_size < 1:
+        raise ValueError("block_size must be a positive integer")
+    size = min(int(block_size), max(shape))
+    rows, cols = np.ogrid[: shape[0], : shape[1]]
+    return 1 + 2 * ((rows // size) % 2) + ((cols // size) % 2)
+
+
+def block_patches(habitat, block_size, neighbourhood=8, *, cell_size=1.0, minarea=None):
+    """Label retained patches from one, with zero for matrix and patches below the minimum in hectares."""
+    habitat = np.asarray(habitat, dtype=bool)
+    if neighbourhood not in (4, 8):
+        raise ValueError("patch neighbourhood must be 4 or 8")
+    codes = block_codes(habitat.shape, block_size)
+    structure = np.ones((3, 3), bool) if neighbourhood == 8 else None
+    patches = np.zeros(habitat.shape, dtype=np.intp)
+    offset = 0
+    for code in range(1, 5):
+        mask = habitat & (codes == code)
+        labels, count = ndimage.label(mask, structure)  # pyright: ignore[reportGeneralTypeIssues]  # No output array.
+        patches[mask] = labels[mask] + offset
+        offset += count
+    if minarea is not None:
+        cell_area = float(cell_size) * float(cell_size)
+        keep = np.bincount(patches.ravel(), minlength=1) * cell_area / 10_000.0 >= minarea
+        keep[0] = False
+        return (np.cumsum(keep) * keep)[patches]
+    return patches
+
+
 def connectivity(
-    capacity, resistance, cell_size: float, kernel: Kernel, *, min_probability: float = 0.0, tile: int = 32
+    capacity,
+    resistance,
+    cell_size: float,
+    kernel: Kernel,
+    *,
+    min_probability: float = 0.0,
+    tile: int = 32,
+    habitat=None,
+    block_size: int | None = None,
+    minarea: float | None = None,
 ) -> Connectivity:
-    """PC and EC of one landscape. `tile` only affects speed (size of the blocks searched together)."""
+    """PC and EC of one landscape. Supply habitat and block_size together for block patches."""
     t0 = time.perf_counter()
-    recipe = training_recipe(kernel.d, kernel.p, min_probability=min_probability)
+    recipe = ConnectivityRecipe(
+        kernel.d,
+        kernel.p,
+        patches="block" if block_size is not None else "pixel",
+        block_size=block_size,
+        minarea=minarea,
+        min_probability=min_probability,
+    )
     cap, res = check_capacity_resistance(capacity, resistance)
-    n = _numerator(cap, res, kernel, min_probability, tile)
+    if (habitat is None) != (block_size is None):
+        raise ValueError("habitat and block_size must be supplied together")
+    if block_size is None:
+        if minarea is not None:
+            raise ValueError("minarea requires block patches")
+        n = _numerator(cap, res, kernel, min_probability, tile)
+    else:
+        # Free travel within patches invalidates the pixel radius used to crop search windows.
+        cap, patches = block_inputs(cap, res, habitat, block_size, cell_size, minarea)
+        n = _pair_sum(res, cap, cap, kernel.alpha, kernel.reach(min_probability), patches)
     total = float(cap.sum())
     return Connectivity(
         numerator=n,
@@ -123,7 +191,7 @@ def connectivity_change(
     cap_a, res_a = check_capacity_resistance(capacity_after, resistance_after)
     if cap_b.shape != cap_a.shape:
         raise ValueError("before and after must have the same shape")
-    changed = (cap_b != cap_a) | ~((res_b == res_a) | (np.isnan(res_b) & np.isnan(res_a)))
+    changed = changed_cells(cap_b, res_b, cap_a, res_a)
     if not changed.any():
         return 0.0
     reach = kernel.reach(min_probability)
@@ -176,7 +244,76 @@ def change_window(changed, res_b, res_a, reach, cells):
     return win, near.reshape(changed[win].shape)
 
 
+def changed_cells(cap_b, res_b, cap_a, res_a):
+    """Changes of weight or cost, treating two barriers as equal."""
+    return (cap_b != cap_a) | ~((res_b == res_a) | (np.isnan(res_b) & np.isnan(res_a)))
+
+
+def influence_limit(reach, cell_count):
+    """Allow for floating-point path sums computed in different orders, only when locating sources.
+
+    A simple path has fewer than cell_count edges. While a partial sum stays below twice reach,
+    a rounding error is at most one ulp of reach. Budget for the sums in both directions and
+    for joining two paths in the greedy bound. The score and the route count keep the exact cutoff.
+    """
+    allowance = 4 * cell_count * math.ulp(reach)
+    return math.inf if allowance >= reach else math.nextafter(reach + allowance, math.inf)
+
+
+def block_inputs(cap, res, habitat, block_size, cell_size, minarea):
+    """Preserve raw input validation, then exclude the capacities and free edges of dropped patches."""
+    patches = block_patches(_habitat_mask(habitat, cap, res), block_size, cell_size=cell_size, minarea=minarea)
+    if minarea is not None:
+        cap = np.where(patches > 0, cap, 0.0)
+    return cap, patches
+
+
+def block_terms(cap, res, patches, kernel, reach):
+    """Full ordered-pair contributions for a validated capacity/resistance grid and its retained patches."""
+    return _source_terms(grid_graph(res, patches), cap, np.flatnonzero(cap), kernel.alpha, reach)
+
+
+def updated_block_terms(cap_b, res_b, patches_b, cap_a, res_a, patches_a, kernel, reach, previous_terms):
+    """Replace only affected source contributions, or return None when a full score costs less."""
+    habitat_b = patches_b > 0
+    habitat_a = patches_a > 0
+    full_count = np.count_nonzero(habitat_a)
+    if not full_count:
+        return None
+    seeds = np.flatnonzero(changed_cells(cap_b, res_b, cap_a, res_a) | (habitat_b != habitat_a))
+    old_terms = np.frombuffer(previous_terms, dtype=np.float64)
+    if not len(seeds):
+        return old_terms
+    near = np.zeros(cap_a.shape, bool)
+    local_count = 0
+    limit = influence_limit(reach, cap_a.size)
+    graph_a = grid_graph(res_a, patches_a)
+    for graph, habitat in ((graph_a, habitat_a), (grid_graph(res_b, patches_b), habitat_b)):
+        distances = dijkstra(graph, directed=False, indices=seeds, limit=limit, min_only=True).reshape(cap_a.shape)
+        finite = np.isfinite(distances)
+        local_count += np.count_nonzero(finite & (distances <= reach) & habitat)
+        if local_count >= full_count:
+            return None
+        near |= finite
+
+    # Outside the union, capacities and entire source rows are unchanged. Sum nonnegative
+    # rows afresh so removing a dominant contribution cannot erase smaller, distant ones.
+    sources = np.flatnonzero(cap_a)
+    affected = near.flat[sources]
+    terms = np.empty(len(sources))
+    terms[~affected] = old_terms[~near.flat[np.flatnonzero(cap_b)]]
+    terms[affected] = _source_terms(graph_a, cap_a, sources[affected], kernel.alpha, reach)
+    return terms
+
+
 # --------------------------------------------------------------------------------------- internals
+def _habitat_mask(habitat, cap, res):
+    mask = np.asarray(habitat, bool)
+    if mask.shape != cap.shape or (cap[~mask] != 0).any() or np.isnan(res[mask]).any():
+        raise ValueError("habitat must share the grid, contain every cell with capacity and exclude barriers")
+    return mask
+
+
 def check_capacity_resistance(capacity, resistance):
     """Validate one capacity/resistance pair and return two float arrays."""
     cap, res = np.asarray(capacity, float), np.asarray(resistance, float)
@@ -191,7 +328,7 @@ def check_capacity_resistance(capacity, resistance):
     return cap, res
 
 
-def grid_graph(res):
+def grid_graph(res, patches=None):
     """8-neighbour grid as a sparse matrix; each undirected edge is stored once."""
     h, w = res.shape
     index = np.arange(h * w).reshape(h, w)
@@ -205,25 +342,45 @@ def grid_graph(res):
         ok = np.isfinite(res[a]) & np.isfinite(res[b])
         rows.append(index[a][ok])
         cols.append(index[b][ok])
-        costs.append(factor * 0.5 * (res[a][ok] + res[b][ok]))
+        cost = factor * 0.5 * (res[a][ok] + res[b][ok])
+        if patches is not None:
+            source, target = patches[a][ok], patches[b][ok]
+            cost[(source != 0) & (source == target)] = 0
+        costs.append(cost)
     return coo_matrix(
         (np.concatenate(costs), (np.concatenate(rows), np.concatenate(cols))), shape=(h * w, h * w)
     ).tocsr()
 
 
-def _pair_sum(res, cap_sources, cap_targets, alpha, limit):
+def _target_sums(graph, sources, targets, weights, alpha, limit):
+    """Yield batches of target-weighted sums, searching from each ordered pair's source."""
+    step = max(1, DISTANCE_BLOCK_SIZE // graph.shape[0])
+    for start in range(0, len(sources), step):
+        batch = slice(start, start + step)
+        distances = dijkstra(graph, directed=False, indices=sources[batch], limit=limit)[:, targets]
+        yield batch, np.exp(-alpha * distances) @ weights
+
+
+def _source_terms(graph, cap, sources, alpha, limit):
+    """Each requested source's contribution to N, in source order."""
+    targets = np.flatnonzero(cap)
+    terms = np.empty(len(sources))
+    for batch, sums in _target_sums(graph, sources, targets, cap.flat[targets], alpha, limit):
+        terms[batch] = cap.flat[sources[batch]] * sums
+    return terms
+
+
+def _pair_sum(res, cap_sources, cap_targets, alpha, limit, patches=None):
     """sum_i cap_sources[i] * sum_j cap_targets[j] * exp(-alpha * d(i, j)) within one window."""
     sources = np.flatnonzero(cap_sources.ravel() > 0)
     targets = np.flatnonzero(cap_targets.ravel() > 0)
     if not len(sources) or not len(targets):
         return 0.0
     a_s, a_t = cap_sources.ravel()[sources], cap_targets.ravel()[targets]
-    graph = grid_graph(res)
-    step = max(1, DISTANCE_BLOCK_SIZE // res.size)
+    graph = grid_graph(res, patches)
     total = 0.0
-    for k in range(0, len(sources), step):
-        d = dijkstra(graph, directed=False, indices=sources[k : k + step], limit=limit)[:, targets]
-        total += float(a_s[k : k + step] @ (np.exp(-alpha * d) @ a_t))  # unreachable: exp(-inf) = 0
+    for batch, sums in _target_sums(graph, sources, targets, a_t, alpha, limit):
+        total += float(a_s[batch] @ sums)
     return total
 
 

@@ -38,10 +38,11 @@ class ConnectivityRecipe:
     within_patch_travel: bool = False
     min_probability: float = 0.0
     nodata_value: int = -32768
+    block_size: int | None = None
 
     def __post_init__(self):
         for name, allowed in (
-            ("patches", ("pixel", "merged", "maxsize")),
+            ("patches", ("pixel", "merged", "maxsize", "block")),
             ("metric", ("PC", "EC")),
             ("link_set", ("complete", "planar")),
         ):
@@ -78,6 +79,14 @@ class ConnectivityRecipe:
             object.__setattr__(self, name, float(value))
         if (self.patches == "maxsize") != (self.maxsize is not None):
             raise ValueError("maxsize is required only with patches='maxsize'")
+        if self.patches == "block":
+            if self.minarea == 0:
+                raise ValueError("minarea must be positive with patches='block'")
+            if isinstance(self.block_size, bool) or not isinstance(self.block_size, Integral) or self.block_size < 1:
+                raise ValueError("block_size must be a positive integer with patches='block'")
+            object.__setattr__(self, "block_size", int(self.block_size))
+        elif self.block_size is not None:
+            raise ValueError("block_size requires patches='block'")
         if (
             isinstance(self.nodata_value, bool)
             or not isinstance(self.nodata_value, Integral)
@@ -89,7 +98,10 @@ class ConnectivityRecipe:
 
     def to_mapping(self) -> RecipeSettings:
         """Return independent plain data suitable for JSON and equality checks."""
-        return asdict(self)
+        settings = asdict(self)
+        if self.patches != "block":
+            del settings["block_size"]
+        return settings
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, object]) -> "ConnectivityRecipe":

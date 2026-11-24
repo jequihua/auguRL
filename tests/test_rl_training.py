@@ -77,13 +77,18 @@ def test_scoring_and_reward_scale_settings_reach_the_environment():
             assert config.env_config["reward_scale"] == overrides.get("reward_scale", "static")
             env = ProblemEnv(config.env_config)
             try:
-                env.reset()
+                _, info = env.reset()
+                assert "scores" not in info
                 initial = env.score.objective
-                first_reward = env.step(1)[1]
+                _, first_reward, _, _, info = env.step(1)
+                assert "scores" not in info
                 assert (first_reward == 0.0) is (settings.scoring == "end_only")
-                final_reward = env.step(2)[1]
+                _, final_reward, _, _, info = env.step(2)
+                assert info["scores"] == (1 if settings.scoring == "end_only" else 2)
                 scale = initial if settings.reward_scale == "initial_objective" else env.problem.reward_scale
                 assert first_reward + final_reward == pytest.approx((env.score.objective - initial) / scale, rel=1e-9)
+                env.reset()
+                assert env.episode_score_requests == 0
             finally:
                 env.close()
         for key, value in (

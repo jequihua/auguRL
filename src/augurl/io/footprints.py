@@ -9,6 +9,7 @@ import json
 import math
 import os
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from numbers import Integral
 from pathlib import Path
@@ -112,30 +113,39 @@ def _grid(shape, transform):
     return shape, transform, shapely.box(left, bottom, right, top)
 
 
-def read_candidates(path: str | Path, *, id_field: str | None = None) -> CandidatePolygons:
-    """Read all shapes and DBF columns, using a named ID column or record IDs.
-
-    The optional CPG sidecar supplies the encoding; UTF-8 is used without one.
-    No projection, alignment, geometry repair or attribute coercion is done.
-    """
-    path = Path(path)
+@contextmanager
+def candidate_reader(path: Path):
+    """Open a polygon shapefile with the DBF encoding declared by its case."""
     cpg = path.with_suffix(".cpg")
     encoding = cpg.read_text(encoding="utf-8-sig").strip() if cpg.exists() else "utf-8"
     with shapefile.Reader(str(path), encoding=encoding) as source:
         reader = cast(shapefile.Reader, source)  # PyShp types __enter__ as its base class even though it returns self.
         if reader.shapeType not in (shapefile.POLYGON, shapefile.POLYGONM, shapefile.POLYGONZ):
             raise ValueError("candidate shapefile must contain polygons")
+        yield reader
+
+
+def read_candidates(path: str | Path, *, id_field: str | None = None) -> CandidatePolygons:
+    """Read all shapes and DBF columns, using a named ID column or record IDs.
+
+    The optional CPG sidecar supplies the encoding; UTF-8 is used without one.
+    No projection, alignment, geometry repair or attribute coercion is done.
+    """
+    with candidate_reader(Path(path)) as reader:
         columns = {field[0]: [] for field in reader.fields[1:]}
         if id_field is not None and id_field not in columns:
             raise ValueError(f"unknown polygon ID column: {id_field!r}")
         polygons, record_ids = [], []
-        for item in reader.iterShapeRecords():
-            # With the default iterator options, PyShp yields both halves of each record.
-            assert item.shape is not None and item.record is not None
-            geometry = item.shape.__geo_interface__
+        for shape in reader.iterShapes():
+            assert shape is not None  # No spatial filter was supplied.
+            # Deleted DBF rows still occupy a physical slot in the shape file.
+            record = reader.record(shape.oid)
+            if record is None:
+                continue
+            geometry = shape.__geo_interface__
             polygons.append(geometry_shape(geometry))  # pyright: ignore[reportArgumentType]  # GeoJSON TypedDict is a dict.
-            record_ids.append(item.record.oid)
-            for name, value in zip(columns, item.record, strict=False):
+            record_ids.append(record.oid)
+            for name, value in zip(columns, record, strict=False):
                 columns[name].append(value)
     ids = _ids(record_ids if id_field is None else columns[id_field], len(polygons))
     return CandidatePolygons(
@@ -245,7 +255,8 @@ def load_footprints(
     cache_path = None if cache_dir is None else Path(cache_dir) / f"footprints-v1-{cache_hash}.npz"
     if cache_path is not None and cache_path.exists():
         with np.load(cache_path, allow_pickle=False) as saved:
-            if saved["source_hash"].item() == source_hash:
+            # Earlier archives could pair a deleted row's shape with a later live ID.
+            if saved.get("version", 1) == 2 and saved["source_hash"].item() == source_hash:
                 return Footprints(
                     shape,
                     candidates.ids,
@@ -270,6 +281,7 @@ def load_footprints(
             temporary = Path(stream.name)
             np.savez_compressed(
                 stream,
+                version=2,
                 source_hash=source_hash,
                 cells=result.cells,
                 fractions=result.fractions,

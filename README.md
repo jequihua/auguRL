@@ -14,7 +14,9 @@ Names and settings may still change; see "Versions and what may change" below.
 This page is for someone who wants to install the package and train a policy
 on a case of their own. Its commands were run once, in this order, on Ubuntu
 under WSL, from a fresh clone, on 19 November 2026. The example for a cluster
-was not run, and says so.
+was not run, and says so. What version 0.2.0 added (block patches, the
+settings for Graphab's links, the best policy, the plan file and the command
+`agree`) was run on Windows on 24 November 2026, on a made-up case.
 
 ## What you need
 
@@ -133,6 +135,9 @@ no default. The others, with their defaults:
 | --- | --- | --- |
 | `probability` | 0.01 | The probability of dispersal at the distance. |
 | `cutoff` | 0.001 | Pairs of cells below this probability are left out; 0 leaves nothing out and is slow. |
+| `patches` | pixel | What a patch of habitat is: every habitat cell (`pixel`), or the habitat inside each square of a grid (`block`). See "Patches" below. |
+| `block_size` | none | The width of a square of that grid, in cells. Needed with `patches: block` and refused without it. |
+| `min_patch_area` | none | In hectares. A block patch below it does not count. Only with `patches: block`. |
 | `seed` | 42 | |
 | `num_env_runners` | 0 | Sampling workers, at most 16. Use one fewer than the processors you have. |
 | `train_batch_size` | 4000 | Sampled steps in one iteration. |
@@ -147,10 +152,101 @@ no default. The others, with their defaults:
 | `max_drop_fraction` | 0.05 | The share of failed episodes above which a training stops. |
 | `log_level` | ERROR | The log level of RLlib. |
 | `graphab_jar`, `java`, `require_graphab` | none, none, false | See above. |
+| `graphab_link_set` | planar | Which patches Graphab links: `planar` or `complete`. See "How Graphab links patches" below. |
+| `graphab_max_cost` | 300 | The largest cost of a link in Graphab, or `none`. |
+| `graphab_threshold` | distance | The cost above which Graphab leaves a link out of its graph: a number, `distance` for the value of `distance`, or `none`. |
+| `best_policy_every` | none | Score the policy's own plan every so many iterations and remember the best. See "The best policy" below. |
 | `producer` | reference | What scores a plan during the training. See below. |
 | `producer_options` | none | What a scorer of your own is built with. See below. |
 
 A setting that is not in this list is refused.
+
+### Patches
+
+By default every habitat cell is a patch of its own. With
+
+```yaml
+patches: block
+block_size: 5
+```
+
+habitat cells that touch inside one square of a fixed grid are one patch,
+and travel inside a patch costs nothing. The training scores with these
+patches, and judging gives Graphab the same ones. `min_patch_area` leaves
+out the patches below an area.
+
+[docs/BLOCK_PATCHES.md](docs/BLOCK_PATCHES.md) gives the rule, works an
+example by hand, shows that the reward of a training is the gain of the
+plan, and names the limits. The score changes with the size of the blocks;
+compare only numbers made with the same settings.
+
+### How Graphab links patches
+
+Three settings say how Graphab builds its graph, at judging and when Graphab
+scores the training. Their defaults are what version 0.1.0 had fixed. They do
+not touch the package's own scorer, which links every pair of patches and
+leaves out what `cutoff` says.
+
+```yaml
+graphab_link_set: complete    # every pair of patches, not only neighbours
+graphab_max_cost: none        # no largest cost of a link
+graphab_threshold: none       # no link left out of the graph
+cutoff: 0                     # and nothing left out by the package's scorer
+```
+
+With these four, both scorers compute the same thing; on made-up cases
+they agree to fifteen digits. Graphab then links every pair of patches, which
+was not timed on a real case and is slow when the patches are many. With the
+defaults the two differ somewhat; the command `agree`, below, measures by how
+much on your case.
+
+### The best policy
+
+`train` judges the policy of the last iteration. The policy of an earlier
+iteration can be the better one. With
+
+```yaml
+best_policy_every: 5
+```
+
+the training builds, after every fifth iteration, the plan that the policy
+prefers (its first choice at every step), scores it once in full and writes
+it into the record of that iteration as `preferred_plan`. `summary.json`
+names under `best` the iteration whose plan scored highest, the earliest of
+them when several are equal, and `judge --checkpoint best` judges it.
+
+It is off unless you set it. The first such scoring of a launch loads the
+case once more, which scores the empty plan; the later ones use what it
+loaded. Each makes one full score, of the preferred plan, and its time counts
+as time of the iteration. The policy of every iteration is kept either way.
+
+### How many scores a training asks for
+
+Every training counts how often it asks its scorer for a score, so that its
+effort can be set beside that of a search:
+
+- `scores` in the record of each iteration: one for each choice with
+  `scoring: every_step`, one for each episode with `end_only`;
+- `scores_empty_plan` in the record of each iteration: loading the case
+  scores the empty plan once. It is one for each environment that finished
+  its first episode in that iteration, and one more in the iteration where a
+  launch first scored a preferred plan;
+- `scores` in `first_gains.json`: one for each candidate;
+- `scores_first_gains`, `scores_best_policy`, `scores_empty_plan` and
+  `scores_total` in `summary.json`. `scores_empty_plan` there is the sum over
+  the records plus one for every launch, which loads the case before it
+  trains. `scores_total` is the sum of the three and of the `scores` of all
+  records.
+
+`scores_total` is then the number of requests the scorer received. This was
+checked by a scorer that logs every request, without sampling workers and
+with two. A request is not always a full measurement: with a cutoff, the
+package's scorer answers most of them from the plan before.
+
+Not counted are the requests of an iteration that was lost, those of a launch
+that ended before its first iteration, and those of judging, of `agree` and
+of `check`. A run folder made by an earlier version continues; its count
+holds the scores of the empty plan only from then on.
 
 ### Another scorer for the training
 
@@ -191,10 +287,11 @@ The run folder then holds:
 | `settings.json`, `submitted.yaml`, `versions.json` | The settings as understood and the file as given, both of the first launch, and the versions of Python and the libraries. |
 | `submitted-2-….yaml`, … | The settings file as given at each continuation. |
 | `first_gains.json` | The gain of every candidate alone; computed once. |
-| `iterations/0001.json`, … | One record for each finished iteration. |
+| `iterations/0001.json`, … | One record for each finished iteration, with the scores it asked for and, where the preferred plan was scored, that plan. |
 | `checkpoints/iteration_0001`, … | The policy after each iteration. |
-| `summary.json` | Where the training stands: the iterations done and the last policy. For every launch: the version of auguRL that made it, its iterations, hours, workers, wait and log level, the name of its settings file, why it stopped and, after a failure, the folder with Ray's logs. |
+| `summary.json` | Where the training stands: the iterations done, the last policy, the best one when `best_policy_every` is set, and the counts of scores. For every launch: the version of auguRL that made it, its iterations, hours, workers, wait and log level, the name of its settings file, why it stopped and, after a failure, the folder with Ray's logs. |
 | `results.json` and `results-….txt` | The last judgment and its table. |
+| `plan-….shp` with `.shx`, `.dbf` and `.prj` | The plan that the judged policy prefers, as polygons. One for each judgment; `results.json` names the last under `plan_file`. |
 | `s/`, `footprints/`, `ray/` | The state for continuing, the cells of each polygon, and Ray's own folder. |
 
 ## Continue a training
@@ -207,7 +304,9 @@ python -m augurl train settings.yaml --continue
 
 - `iterations` is the total, not what is added. `hours` counts for each
   launch, and no iteration is started that could not finish inside it.
-- The run folder stays the same. The number of workers may change.
+- The run folder stays the same. `iterations`, `hours`, `num_env_runners`,
+  `sample_timeout_s`, `log_level` and `best_policy_every` may change. A
+  change of any other setting is refused, with a message that names it.
 - A training that was killed loses the iteration it was in and goes on from
   the last finished one.
 - A continued training does not give the same numbers as one that was never
@@ -221,7 +320,9 @@ python -m augurl train settings.yaml --continue
 python -m augurl judge runs/first
 ```
 
-It judges the last policy of a run, or the one named with `--checkpoint`. It
+It judges the last policy of a run, or the one named with `--checkpoint`:
+the path of a policy under `checkpoints/`, or the word `best` when the
+training was run with `best_policy_every`. It
 builds one plan from the policy's first choice at every step, `--draws` plans
 drawn from the policy (10 unless you say otherwise) and `--random-plans`
 random plans (3), and prints for each its connectivity (PC) and its gain in
@@ -230,6 +331,49 @@ per cent over the empty plan, under both scorers when Graphab is found.
 Judging the same policy twice gives the same plans and the same scores of the
 package's evaluator. Graphab's scores can differ in their last digits from
 one run to the next.
+
+Judging also writes the first of these plans, the one from the policy's
+first choices, as a shapefile into the run folder: `plan-….shp` with its
+three companions, named in `results.json` under `plan_file`. It holds the
+chosen polygons as they are in the candidates file, in the order chosen, with
+two columns: `id` and `order`, 1 for the first choice. A GIS opens it beside
+the case's rasters. We read it back with the library that wrote it; we did
+not open it in a desktop GIS.
+
+## Do the two scorers agree on your case
+
+A policy is trained with one scorer and its plans are reported under
+Graphab. Whether the two rank plans alike depends on the case and on the
+settings. One command measures it, without training:
+
+```bash
+python -m augurl agree settings.yaml --output agreement.json --plans 30
+```
+
+It builds 30 random plans of the full budget (from the seeds `seed`,
+`seed` + 1, …), scores each with the scorer of the settings and with
+Graphab under the settings, and writes both scores of every plan and both
+recipes into the file, which must be new. It needs Graphab, found as for
+judging, and no run folder. It prints three numbers; these are from 12 plans
+on a made-up case:
+
+```text
+spearman: 1.0
+same_best_plan: True
+one_exchange: 0.006993006993006993
+```
+
+- `spearman` is the rank correlation of the two lists of scores: 1 when both
+  scorers put the plans in the same order.
+- `same_best_plan` says whether the plan that is best under one is best
+  under the other; with a tie for the best it is false.
+- `one_exchange` is what `spearman` loses when two neighbours in rank change
+  places, at this number of plans. With few plans a correlation says
+  little.
+
+The command reports and sets no limit; what is enough is yours to decide.
+When all plans score alike under one of the scorers it ends with an error
+and writes nothing.
 
 ## On one node of a cluster
 
@@ -291,11 +435,28 @@ own objective, is declared in your code and needs no change to the package.
 `docs/DEFINING_A_PROBLEM.md` builds one step by step, up to a short
 training. It is used from Python; the command line reads connectivity cases.
 
+A plan of your own becomes a shapefile with `write_plan`, which judging uses
+too. It takes the case folder, the identifiers of the polygons in the order
+chosen, and a new file name:
+
+```python
+from augurl.io import write_plan
+
+write_plan("my_case", [3, 0], "my_plan.shp")
+```
+
 `greedy_local` can save its state after every choice (`on_choice`) and go on
 from a saved state (`state`), so that a search of many hours survives a stop.
-Four things to know about it:
+Things to know about it:
 
 - It compares scores as ordinary 64-bit numbers.
+- With a cutoff it measures again, after a choice, only the candidates that
+  the choice can have changed, and keeps the gain of the others. A kept gain
+  can differ from one measured again by the last digit of the score. This
+  shows only where capacities inside one raster differ by many orders of
+  magnitude, which a case folder does not give.
+- With block patches and a `minarea` it keeps no gain and measures every
+  candidate again after every choice (`docs/BLOCK_PATCHES.md`).
 - A saved state is refused by a problem with other land, units, interventions,
   budget, objective or evaluator settings. Beyond that, giving it the same
   problem is your part.
@@ -312,6 +473,9 @@ Four things to know about it:
 - The command line trains on one case, for restoration. Protection and the
   other solvers are used from Python.
 - One training uses one seed. A second seed is a second run folder.
+- No training on a real case has been run with block patches, with a
+  minimum area or with `best_policy_every`; the tests train a few short
+  iterations on made-up cases.
 
 ## Versions and what may change
 
@@ -339,8 +503,8 @@ python -m pytest tests -q -p no:cacheprovider
 ```
 
 The tests need nothing but the package with its `rl` extra and the
-development tools that `uv sync` installs. They take about two minutes; three
-of them train for a few seconds. The tests that compare with Graphab are
+development tools that `uv sync` installs. They take three to five minutes; a
+few of them train for a few seconds. The tests that compare with Graphab are
 skipped when Java and the Graphab jar are not found;
 [tools/graphab/README.md](tools/graphab/README.md) says where to put them.
 `python -m pytest tests/unit` runs the larger part in under a minute.

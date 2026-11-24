@@ -11,8 +11,8 @@ maximum link cost 300, paths not saved, graph threshold 130, metric distance 130
   - Patches. ghabx passed `maxsize=10`, which does not give one patch per cell (see
     docs/notes/MAXSIZE_PATCH_ISSUE_2026-11-11.md). Here the default is "pixel": every habitat
     cell gets one of four codes by row and column parity and Graphab is told `nomerge`, so every
-    habitat cell is its own patch. "merged" (ordinary connected patches) and "maxsize" (the old
-    behaviour, for explaining earlier results) can be chosen by name.
+    habitat cell is its own patch. "block" applies the four codes to a fixed grid of square blocks.
+    "merged" (ordinary connected patches) and "maxsize" (the old behaviour) can be chosen by name.
   - Distances are never converted. ghabx wrote the threshold and the metric distance in braces, which
     makes Graphab convert them from metres to cost by a regression over the links of the landscape
     being scored. The converted value changes whenever the landscape changes; on a Zurich crop it fell
@@ -44,6 +44,7 @@ from augurl.evaluate.base import Indicators
 
 from .landscape import CONNECTIVITY_LAYERS, patch_capacity
 from .recipe import ConnectivityRecipe, RecipeSettings, study_recipe
+from .reference import block_codes, block_patches
 from .signals import CONNECTIVITY_SIGNALS
 
 NON_HABITAT = 0
@@ -58,7 +59,7 @@ class GraphabError(RuntimeError):
 class GraphabSettings:
     """Everything that changes the score. Defaults: ghabx, except `patches`."""
 
-    patches: str = "pixel"  # "pixel" | "merged" | "maxsize"
+    patches: str = "pixel"  # "pixel" | "block" | "merged" | "maxsize"
     maxsize: float | None = None  # map units; only with patches="maxsize"
     con8: bool = True
     minarea: float | None = None  # hectares
@@ -71,6 +72,7 @@ class GraphabSettings:
     d: float = 130.0  # cost units; never converted
     p: float = 0.01
     nodata_value: int = -32768
+    block_size: int | None = None  # cells on each side, only with patches="block"
 
     def __post_init__(self):
         for name in ("con8", "complete", "save_paths", "nointra"):
@@ -84,6 +86,7 @@ class GraphabSettings:
             self.d,
             self.p,
             patches=self.patches,
+            block_size=self.block_size,
             maxsize=self.maxsize,
             minarea=self.minarea,
             patch_neighbourhood=8 if self.con8 else 4,
@@ -97,16 +100,17 @@ class GraphabSettings:
         )
 
     def habitat_codes(self) -> tuple[int, ...]:
-        return (1, 2, 3, 4) if self.patches == "pixel" else (1,)
+        return (1, 2, 3, 4) if self.patches in ("pixel", "block") else (1,)
 
     def graphab_arguments(self, capacity_file: str | None = None) -> list[str]:
         """The Graphab part of the command line, for rasters `land.tif` and `cost.tif` in the run folder."""
+        codes = self.habitat_codes()
         create = [
             "--create",
             PROJECT,
             "land.tif",
-            "habitat=" + ",".join(map(str, self.habitat_codes())),
-            *(["nomerge"] if self.patches == "pixel" else []),
+            "habitat=" + ",".join(map(str, codes)),
+            *(["nomerge"] if len(codes) > 1 else []),
             f"nodata={self.nodata_value}",
             *([f"minarea={self.minarea}"] if self.minarea is not None else []),
             *([f"maxsize={self.maxsize}"] if self.maxsize is not None else []),
@@ -146,6 +150,7 @@ def graphab_settings(recipe: ConnectivityRecipe) -> GraphabSettings:
         raise ValueError("Graphab cannot honour within_patch_travel without save_paths")
     return GraphabSettings(
         patches=recipe.patches,
+        block_size=recipe.block_size,
         maxsize=recipe.maxsize,
         con8=recipe.patch_neighbourhood == 8,
         minarea=recipe.minarea,
@@ -276,10 +281,14 @@ class Graphab:
         if has_habitat and s.patches == "pixel" and s.minarea is not None and s.minarea * 10000 > cell_area:
             raise ValueError("minarea is larger than one cell: no single-cell patch would survive")
 
-        count = _patch_count(habitat, s) if has_habitat else 0  # no habitat: no mode needs Graphab
+        count, retained = _retained_patches(habitat, s, cell_size) if has_habitat else (0, habitat)
         if count is not None and count < 2:  # Graphab cannot create such a project
-            a = float(np.asarray(capacity, float)[habitat].sum()) if capacity is not None else habitat.sum() * cell_area
-            numerator = a * a if count == 1 else 0.0
+            a = (
+                float(np.asarray(capacity, float)[retained].sum())
+                if capacity is not None
+                else retained.sum() * cell_area
+            )
+            numerator = a * a
             value = numerator / (habitat.size * cell_area) ** 2 if s.metric == "PC" else math.sqrt(numerator)
             return GraphabResult(s.metric, value, "formula", count, time.perf_counter() - t0, (), s)
 
@@ -324,11 +333,10 @@ class Graphab:
         h, w = habitat.shape
         if transform is None:
             transform = from_origin(0.0, h * cell_size, cell_size, cell_size)
-        if self.settings.patches == "pixel":  # no two touching habitat cells share a code
-            r, c = np.indices(habitat.shape)
-            land = np.where(habitat, 1 + 2 * (r % 2) + (c % 2), NON_HABITAT)
-        else:
-            land = np.where(habitat, 1, NON_HABITAT)
+        codes = 1
+        if len(self.settings.habitat_codes()) > 1:
+            codes = block_codes(habitat.shape, self.settings.block_size or 1)
+        land = np.where(habitat, codes, NON_HABITAT)
         land = np.where(outside, self.settings.nodata_value, land).astype(np.int16)
         common = dict(driver="GTiff", height=h, width=w, count=1, crs=crs, transform=transform)
         with rasterio.open(
@@ -484,10 +492,15 @@ def _check(habitat, resistance, outside):
         raise ValueError("a habitat cell lies on a barrier or outside the study area")
 
 
-def _patch_count(habitat, settings):
-    """Exact count, or None only when at least two legacy patches are guaranteed."""
+def _retained_patches(habitat, settings, cell_size):
+    """Count patches and identify cells supplying capacity to the single-patch formula."""
     if settings.patches == "pixel":
-        return int(habitat.sum())
+        return int(habitat.sum()), habitat
+    if settings.patches == "block":
+        labels = block_patches(
+            habitat, settings.block_size, 8 if settings.con8 else 4, cell_size=cell_size, minarea=settings.minarea
+        )
+        return int(labels.max()), labels != 0
     if settings.minarea is not None:
         raise ValueError(
             f"{settings.patches} patches with minarea are unsupported for nonempty habitat: "
@@ -500,7 +513,7 @@ def _patch_count(habitat, settings):
         ndimage.label(habitat, structure=structure)[1]  # pyright: ignore[reportIndexIssue]  # Omitted output gives a pair.
     )
     if settings.patches == "merged":
-        return count
+        return count, habitat
     # maxsize cuts within each connected clump; it never joins separate clumps.
     # Without minarea, two clumps therefore guarantee at least two patches.
     if count < 2:
@@ -508,7 +521,7 @@ def _patch_count(habitat, settings):
             "legacy maxsize is unsupported for a single connected habitat clump: "
             "at least two patches cannot be guaranteed before Graphab is called"
         )
-    return None
+    return None, habitat
 
 
 def _read_result(run, metric):

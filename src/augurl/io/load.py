@@ -127,6 +127,17 @@ def _numeric_attributes(columns, numeric_fields):
     return attributes
 
 
+def _case_id_field(fields):
+    return next((field for field in ("candidate_", "id") if field in fields), None)
+
+
+def _dbf_id(value):
+    # DBF decimal fields can contain whole IDs. Leave other values to core validation.
+    if isinstance(value, (float, np.floating)) and np.isfinite(value) and value >= 0 and value == int(value):
+        return int(value)
+    return value
+
+
 def load_problem(
     case_folder: str | Path,
     budget: int,
@@ -222,18 +233,8 @@ def load_case(
     footprints = load_footprints(candidates_path, shape, transform, cache_dir=cache_dir)
     if case_identity is not None:
         case_identity.check(landscape, transform, crs, footprints)
-    ids = next(
-        (tuple(footprints.attributes[field]) for field in ("candidate_", "id") if field in footprints.attributes),
-        footprints.ids,
-    )
-    # DBF decimal fields are read as floats even when every ID is integral.
-    # Convert only losslessly; the core still refuses every invalid ID type/value.
-    ids = tuple(
-        int(value)
-        if isinstance(value, (float, np.floating)) and np.isfinite(value) and value >= 0 and value == int(value)
-        else value
-        for value in ids
-    )
+    id_field = _case_id_field(footprints.attributes)
+    ids = tuple(map(_dbf_id, footprints.attributes[id_field])) if id_field else footprints.ids
     empty_ids = [unit_id for unit_id, count in zip(ids, np.diff(footprints.starts), strict=False) if count == 0]
     if empty_ids:
         raise ValueError(f"candidates: empty grid footprints for IDs {empty_ids}")

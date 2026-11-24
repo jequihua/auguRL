@@ -1,9 +1,10 @@
-"""The common evaluator interface around the unchanged Python calculation."""
+"""The common evaluator interface around the Python connectivity calculation."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from time import perf_counter
 from typing import TYPE_CHECKING, ClassVar
 
@@ -17,12 +18,18 @@ from .landscape import CONNECTIVITY_LAYERS, Restore, cell_capacity
 from .recipe import ConnectivityRecipe, RecipeSettings, training_recipe
 from .reference import (
     Kernel,
+    block_inputs,
+    block_patches,
+    block_terms,
     change_window,
+    changed_cells,
     check_capacity_resistance,
     connectivity,
     connectivity_change_in_window,
     grid_graph,
+    influence_limit,
     reach_in_cells,
+    updated_block_terms,
 )
 from .signals import CONNECTIVITY_SIGNALS
 
@@ -30,13 +37,17 @@ if TYPE_CHECKING:
     from augurl.core.render import RenderedState
 
 
-def check_python_recipe(recipe: ConnectivityRecipe | None, route: str) -> None:
-    """Both Python routes use the same pixel distances and support the same recipes."""
+def check_python_recipe(recipe: ConnectivityRecipe | None, route: str, *, allow_blocks: bool = False) -> None:
+    """Require settings the selected Python calculation can honour."""
     if not isinstance(recipe, ConnectivityRecipe):
         raise ValueError("recipe must be a ConnectivityRecipe")
+    patch_settings = (
+        (("patch_neighbourhood", 8), ("save_paths", False), ("within_patch_travel", False))
+        if recipe.patches == "block" and allow_blocks
+        else (("patches", "pixel"), ("minarea", None))
+    )
     for name, expected in (
-        ("patches", "pixel"),
-        ("minarea", None),
+        *patch_settings,
         ("movement_neighbourhood", 8),
         ("link_set", "complete"),
         ("max_cost", None),
@@ -48,15 +59,26 @@ def check_python_recipe(recipe: ConnectivityRecipe | None, route: str) -> None:
 
 def cutoff_error_bounds(capacity, numerator, domain_area, min_probability):
     """Convert the omitted-pair bound on N into bounds in each indicator's units."""
-    bound = min_probability * float(capacity.sum(dtype=np.float64)) ** 2
+    bound = min_probability * float(capacity.sum(dtype=np.float64)) ** 2 if min_probability else 0.0
     # Rationalize sqrt(N + bound) - sqrt(N) to retain small nonzero bounds.
     ec_bound = bound / (math.sqrt(numerator + bound) + math.sqrt(numerator)) if bound else 0.0
     return {"N": bound, "PC": bound / domain_area**2, "EC": ec_bound}
 
 
+def _values_from_numerator(numerator, domain_area):
+    return {"PC": numerator / domain_area**2, "EC": math.sqrt(numerator), "N": numerator}
+
+
+@dataclass(frozen=True)
+class _BlockIndicators(Indicators):
+    """Native cutoff-block reading with immutable row contributions in positive-capacity cell order."""
+
+    _source_terms: bytes = field(kw_only=True, repr=False, compare=False)
+
+
 @dataclass(frozen=True, init=False)
 class ReferenceEvaluator:
-    """Pixel scoring from a recipe, also accepting the original kernel constructor.
+    """Pixel or block scoring from a recipe, also accepting the original kernel constructor.
 
     Saving paths and internal travel do not change single-cell patch scores,
     and either patch neighbourhood leaves them unchanged. The nodata code is a
@@ -86,7 +108,7 @@ class ReferenceEvaluator:
             )
         elif min_probability is not None:
             raise ValueError("min_probability must be set in the recipe")
-        check_python_recipe(recipe, self.name)
+        check_python_recipe(recipe, self.name, allow_blocks=True)
         object.__setattr__(self, "recipe", recipe)
 
     @property
@@ -106,8 +128,31 @@ class ReferenceEvaluator:
 
     def evaluate(self, state: RenderedState) -> Indicators:
         capacity = cell_capacity(state)
+        if self.recipe.block_size is not None and self.min_probability:
+            started = perf_counter()
+            cap, res = check_capacity_resistance(capacity, state.layers["resistance"])
+            cap, patches = block_inputs(
+                cap, res, state.layers["habitat"], self.recipe.block_size, state.cell_size, self.recipe.minarea
+            )
+            terms = block_terms(cap, res, patches, self.kernel, self.kernel.reach(self.min_probability))
+            area = cap.size * state.cell_size**2
+            return self._indicators(
+                cap,
+                _values_from_numerator(float(terms.sum()), area),
+                area,
+                perf_counter() - started,
+                self.name,
+                terms,
+            )
         measured = connectivity(
-            capacity, state.layers["resistance"], state.cell_size, self.kernel, min_probability=self.min_probability
+            capacity,
+            state.layers["resistance"],
+            state.cell_size,
+            self.kernel,
+            min_probability=self.min_probability,
+            block_size=self.recipe.block_size,
+            minarea=self.recipe.minarea,
+            habitat=state.layers["habitat"] if self.recipe.block_size is not None else None,
         )
         return self._indicators(
             capacity,
@@ -118,11 +163,10 @@ class ReferenceEvaluator:
         )
 
     def evaluate_addition(self, before: RenderedState, previous: Indicators, after: RenderedState) -> Indicators:
-        """Choose a local delta or full score before either connectivity sum.
+        """Choose full or local work from the cost reach and the number of affected sources.
 
-        Local work searches once per affected source in each landscape. When
-        that source count reaches the full new landscape's count, prefer one
-        full evaluation. A reach spanning the grid also takes the full route.
+        A block reading keeps source contributions for stable replacements. A caller supplying a
+        scalar-only copy needs one fresh measurement to recover this information.
         """
         started = perf_counter()
         validate_indicators(previous, self.provides)
@@ -134,32 +178,65 @@ class ReferenceEvaluator:
             or not math.isclose(previous.domain_area, before.domain_area, rel_tol=1e-12, abs_tol=0.0)
         ):
             raise ValueError("previous result and states must share one grid and domain area")
+        block_size = self.recipe.block_size
         cap_b, res_b = check_capacity_resistance(cell_capacity(before), before.layers["resistance"])
         cap_a, res_a = check_capacity_resistance(cell_capacity(after), after.layers["resistance"])
-        if not (cap_a > 0).any():
-            return self.evaluate(after)
         reach = self.kernel.reach(self.min_probability)
-        cells = reach_in_cells(reach, res_b, res_a)
-        if cells >= max(cap_a.shape):
-            return self.evaluate(after)
-        changed = (cap_b != cap_a) | ~((res_b == res_a) | (np.isnan(res_b) & np.isnan(res_a)))
-        change = 0.0
-        if changed.any():
-            window = change_window(changed, res_b, res_a, reach, cells)
-            win, near = window
-            local_sources = np.count_nonzero(near & (cap_b[win] > 0)) + np.count_nonzero(near & (cap_a[win] > 0))
-            if local_sources >= np.count_nonzero(cap_a):
+        terms = None
+        if block_size is not None:
+            if not isinstance(previous, _BlockIndicators):
                 return self.evaluate(after)
-            change = connectivity_change_in_window(
-                cap_b, res_b, cap_a, res_a, self.kernel, min_probability=self.min_probability, window=window
+            cap_b, patches_b = block_inputs(
+                cap_b, res_b, before.layers["habitat"], block_size, before.cell_size, self.recipe.minarea
             )
-        numerator = previous.values["N"] + change
+            cap_a, patches_a = block_inputs(
+                cap_a, res_a, after.layers["habitat"], block_size, after.cell_size, self.recipe.minarea
+            )
+            terms = updated_block_terms(
+                cap_b,
+                res_b,
+                patches_b,
+                cap_a,
+                res_a,
+                patches_a,
+                self.kernel,
+                reach,
+                previous._source_terms,
+            )
+            if terms is None:
+                return self.evaluate(after)
+            numerator = float(terms.sum())
+        else:
+            change = self._pixel_change(cap_b, res_b, cap_a, res_a, reach)
+            if change is None:
+                return self.evaluate(after)
+            numerator = previous.values["N"] + change
         return self._indicators(
             cap_a,
-            {"PC": numerator / after.domain_area**2, "EC": math.sqrt(numerator), "N": numerator},
+            _values_from_numerator(numerator, after.domain_area),
             after.domain_area,
             perf_counter() - started,
             "reference-local",
+            terms,
+        )
+
+    def _pixel_change(self, cap_b, res_b, cap_a, res_a, reach):
+        """Use the pixel window when cheaper than a full score."""
+        if not (cap_a > 0).any():
+            return None
+        cells = reach_in_cells(reach, res_b, res_a)
+        if cells >= max(cap_a.shape):
+            return None
+        changed = changed_cells(cap_b, res_b, cap_a, res_a)
+        if not changed.any():
+            return 0.0
+        window = change_window(changed, res_b, res_a, reach, cells)
+        win, near = window
+        local_sources = np.count_nonzero(near & (cap_b[win] > 0)) + np.count_nonzero(near & (cap_a[win] > 0))
+        if local_sources >= np.count_nonzero(cap_a):
+            return None
+        return connectivity_change_in_window(
+            cap_b, res_b, cap_a, res_a, self.kernel, min_probability=self.min_probability, window=window
         )
 
     def affected_actions(self, problem, chosen, remaining):
@@ -169,10 +246,11 @@ class ReferenceEvaluator:
         Two choices can interact only if these neighbourhoods overlap, so their
         changed cells must be within twice reach. Distances use the cellwise
         minimum of original and every eligible restoration resistance, including
-        opened barriers: every edge is no more costly than in any feasible plan.
+        opened barriers. For blocks all restorable habitat is present at once,
+        making inner steps free wherever they could become free in any plan.
         This remains conservative when stepping stones shorten paths, or when
         restoring an originally cheaper cell raises its resistance. Without a
-        cutoff, or for nonlinear objectives such as EC, every gain is refreshed.
+        cutoff, with a minimum patch area, or for nonlinear objectives such as EC, every gain is refreshed.
         Float rounding of account balances, or cancellation between objective
         terms, can change distant computed gains; account or multi-term objectives
         therefore refresh every gain to preserve greedy's comparisons.
@@ -181,6 +259,7 @@ class ReferenceEvaluator:
         terms = problem.objective.linear_terms
         if (
             not self.min_probability
+            or self.recipe.minarea is not None
             or not terms
             or len(terms) != 1
             or terms[0].source != "indicator"
@@ -195,19 +274,28 @@ class ReferenceEvaluator:
         if not len(seeds):
             return ()
         lower = problem.landscape.layers["resistance"].copy()
+        block_size = self.recipe.block_size
+        habitat = problem.landscape.layers["habitat"].copy() if block_size is not None else None
         for unit_id in restore.eligible:
             cells = restore.restored_cells(problem.units, unit_id)
             lower.flat[cells] = np.fmin(lower.flat[cells], restore.habitat_resistance)
+            if habitat is not None:
+                habitat.flat[cells] = True
         limit = 2 * self.kernel.reach(self.min_probability)
-        radius = reach_in_cells(limit, lower)
+        patches = block_patches(habitat, block_size) if block_size is not None else None
+        radius = reach_in_cells(limit, lower) if patches is None else max(lower.shape)
         height, width = lower.shape
         rows, cols = np.divmod(seeds, width)
         r0, r1 = max(0, int(rows.min()) - radius), min(height, int(rows.max()) + radius + 1)
         c0, c1 = max(0, int(cols.min()) - radius), min(width, int(cols.max()) + radius + 1)
-        window = lower[r0:r1, c0:c1]
+        win = (slice(r0, r1), slice(c0, c1))
         local_seeds = (rows - r0) * (c1 - c0) + cols - c0
         distances = dijkstra(
-            grid_graph(window), directed=False, indices=local_seeds, limit=np.nextafter(limit, math.inf), min_only=True
+            grid_graph(lower[win], None if patches is None else patches[win]),
+            directed=False,
+            indices=local_seeds,
+            limit=np.nextafter(limit, math.inf) if patches is None else influence_limit(limit, lower.size),
+            min_only=True,
         )
         affected = []
         for action in remaining:
@@ -221,8 +309,9 @@ class ReferenceEvaluator:
                 affected.append(action)
         return tuple(affected)
 
-    def _indicators(self, capacity, values, domain_area, seconds, route):
-        return Indicators(
+    def _indicators(self, capacity, values, domain_area, seconds, route, terms=None):
+        reading = Indicators if terms is None else partial(_BlockIndicators, _source_terms=terms.tobytes())
+        return reading(
             values=values,
             units={"PC": "1", "EC": "cell_size_unit^2", "N": "cell_size_unit^4"},
             domain_area=domain_area,

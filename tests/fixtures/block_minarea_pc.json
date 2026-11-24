@@ -1,0 +1,10 @@
+{
+  "seed": 1,
+  "minarea": 0.015,
+  "blocks": {
+    "2": {"unfiltered": 138, "retained": 61, "pc": 0.012333811853754031},
+    "3": {"unfiltered": 105, "retained": 56, "pc": 0.019979159648138976},
+    "5": {"unfiltered": 75, "retained": 49, "pc": 0.02753206295086252},
+    "30": {"unfiltered": 45, "retained": 34, "pc": 0.03815274501634699}
+  }
+}
