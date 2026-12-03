@@ -50,7 +50,7 @@ def test_two_ppo_iterations_on_tile_raster(tmp_path):
     assert summary["scores_total"] == 17
 
 
-def _train_with_workers(folder, workers, processors, iterations=2):
+def _train_with_workers(folder, workers, processors, iterations=2, timeout=120):
     env = dict(
         os.environ, RAY_USAGE_STATS_ENABLED="0", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1"
     )
@@ -66,6 +66,7 @@ def _train_with_workers(folder, workers, processors, iterations=2):
         ],
         cwd=Path(__file__).resolve().parents[1],
         env=env,
+        timeout=timeout,
     )
 
 
@@ -80,7 +81,8 @@ def test_two_workers_record_score_routes_and_scoring_seconds(tmp_path):
 
 
 def test_seventeen_workers_train_one_tile_iteration(tmp_path):
-    _train_with_workers(tmp_path, workers=17, processors=64, iterations=1)
+    # Starting 17 worker processes alone takes most of two minutes where the machine has two processors.
+    _train_with_workers(tmp_path, workers=17, processors=64, iterations=1, timeout=300)
     summary = json.loads((tmp_path / "summary.json").read_bytes())
     assert summary["iterations"] == 1
     assert summary["launches"][0]["settings"]["num_env_runners"] == 17

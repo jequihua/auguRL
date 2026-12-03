@@ -46,19 +46,19 @@ def ray_log_tail(directory):
     return "\n".join(lines)
 
 
-def run_training_child(args, *, cwd=None, env=None):
+def run_training_child(args, *, cwd=None, env=None, timeout=120):
     with subprocess.Popen(
         args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace"
     ) as child:
         try:
-            stdout, stderr = child.communicate(timeout=120)
+            stdout, stderr = child.communicate(timeout=timeout)
             if child.returncode == 0:
                 return stdout
             status = "Training child"
         except subprocess.TimeoutExpired:
             child.kill()
             stdout, stderr = child.communicate()
-            status = "Training child timed out after 120 seconds"
+            status = f"Training child timed out after {timeout} seconds"
 
     locations = [line for line in stderr.splitlines() if line.startswith(RAY_DIRECTORY)]
     log_tails = [ray_log_tail(Path(line.removeprefix(RAY_DIRECTORY))) for line in locations]
