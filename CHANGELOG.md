@@ -4,8 +4,9 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
-## After 0.2.0, not yet released
+## 0.3.0
 
+3 December 2026.
 The documentation is now a site. Its pages are in `docs/manual/`: three
 lessons to get started, pages that explain the ideas, how-to guides, and
 a reference of the command line, the settings file, the files of a run
