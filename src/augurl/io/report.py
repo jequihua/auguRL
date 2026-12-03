@@ -19,12 +19,23 @@ TABLE_FIELDS = (
 
 
 def rebuild_table(run_folders: str | Path | Iterable[str | Path], output: str | Path | None = None) -> list[dict]:
-    """Return one row per final plan and optionally write the same table as CSV.
+    """Read one comparison row per recorded final plan.
 
-    Indicators and account balances remain dictionaries in Python and JSON
-    cells in CSV. Domain area accompanies PC and EC in either representation.
-    Missing instance IDs remain None in Python and empty cells in CSV.
-    Input order and plan order are retained; no runs are silently aggregated.
+    Parameters
+    ----------
+    run_folders : path or iterable of paths
+        One run folder or a series in the desired order. Each must contain
+        `plans.jsonl` with the recorded measurements.
+    output : str or Path or None
+        Optional CSV file to write or replace. Dictionary values become
+        JSON cells and a missing instance ID becomes an empty cell.
+
+    Returns
+    -------
+    list of dict
+        Rows in folder and record order with the method, seed, instance ID,
+        objective, signals, domain area, remaining balances, score-request
+        count and solver time in seconds. Missing instance IDs are `None`.
     """
     if isinstance(run_folders, (str, Path)):
         run_folders = [run_folders]

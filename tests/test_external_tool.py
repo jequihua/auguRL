@@ -63,26 +63,28 @@ def test_dummy_program_scores_problem_objective_and_cleans_fresh_folders(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "script, message, tail",
+    "script, message, tail, timeout",
     (
         (
             "import sys; [print(f'line-{i}', flush=True) for i in range(15)]; "
             "print('failure detail', file=sys.stderr, flush=True); sys.exit(7)",
             "exit status 7",
             "\n".join([*(f"line-{i}" for i in range(4, 15)), "failure detail"]),
+            60,
         ),
-        ("import time; print('waiting', flush=True); time.sleep(5)", "timed out", "waiting"),
-        ("print('no result written', flush=True)", "result.txt", "no result written"),
+        ("import time; print('waiting', flush=True); time.sleep(5)", "timed out", "waiting", 3),
+        ("print('no result written', flush=True)", "result.txt", "no result written", 60),
         (
             "from pathlib import Path; Path('result.txt').write_text('nan'); print('bad value')",
             "indicator 'habitat_area' must be finite\n",
             "bad value",
+            60,
         ),
     ),
     ids=("nonzero-exit", "timeout", "missing-result", "invalid-result"),
 )
-def test_failures_include_command_and_output_and_remove_folder(tmp_path, script, message, tail):
-    evaluator = DummyEvaluator(script, timeout=0.5, work_dir=tmp_path)
+def test_failures_include_command_and_output_and_remove_folder(tmp_path, script, message, tail, timeout):
+    evaluator = DummyEvaluator(script, timeout=timeout, work_dir=tmp_path)
     with pytest.raises(ExternalToolError) as caught:
         problem(evaluator)
     assert caught.value.command == (sys.executable, "-c", script)

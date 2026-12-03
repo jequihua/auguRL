@@ -21,10 +21,22 @@ from .signals import CONNECTIVITY_SIGNALS
 
 
 class FixedGraph:
-    """Path probabilities between a fixed set of cells, kept so that many capacity vectors can be scored.
+    """A reusable matrix of path probabilities between a fixed set of cells.
 
-    Use it when the landscape does not change between plans (protection changes capacities only).
-    Memory is nodes squared times 8 bytes, so this is for graphs of up to a few thousand nodes.
+    The dense matrix uses eight bytes per ordered pair of nodes. Rebuild it
+    when the nodes, resistance, kernel or cutoff change.
+
+    Parameters
+    ----------
+    nodes : array_like
+        Boolean raster marking cells whose capacities will be scored.
+    resistance : array_like
+        Positive movement resistance on that grid. A `NaN` marks a barrier
+        and cannot be a node.
+    kernel : Kernel
+        Probability of dispersal as a function of least-cost distance.
+    min_probability : float, optional
+        Minimum probability retained between nodes. Zero retains all pairs.
     """
 
     def __init__(self, nodes, resistance, kernel: Kernel, *, min_probability: float = 0.0):
@@ -44,23 +56,58 @@ class FixedGraph:
         return c[self.nodes] if c.shape == self.nodes.shape else c
 
     def numerator(self, capacity) -> float:
-        """N for one capacity raster (same shape as `nodes`) or one vector in node order."""
+        """Calculate the connectivity numerator for one set of capacities.
+
+        Parameters
+        ----------
+        capacity : array_like
+            Capacity raster on the original grid, or a vector of capacities
+            at nodes in row-major order.
+
+        Returns
+        -------
+        float
+            Sum over ordered node pairs of the product of their capacities and
+            path probability, in squared capacity units.
+        """
         c = self._vector(capacity)
         return float(c @ self.probability @ c)
 
     def between(self, capacity_a, capacity_b) -> float:
-        """Sum over pairs with one end weighted by each vector, e.g. protected against unprotected."""
+        """Calculate connectivity between two sets of capacities.
+
+        Parameters
+        ----------
+        capacity_a : array_like
+            Source capacities as a raster or a vector in row-major node order.
+        capacity_b : array_like
+            Destination capacities as a raster or a vector in the same order.
+
+        Returns
+        -------
+        float
+            Sum over ordered pairs weighted by source capacity, path probability
+            and destination capacity.
+        """
         return float(self._vector(capacity_a) @ self.probability @ self._vector(capacity_b))
 
 
 @dataclass(frozen=True, eq=False)
 class FixedGraphEvaluator:
-    """Connectivity on a prepared landscape with all or protected habitat area.
+    """A pixel-patch scorer for protection on fixed habitat and resistance layers.
 
-    Only the built-in Protect intervention is accepted: other effects cannot
-    guarantee unchanged habitat and resistance. Protected capacity uses the
-    rendered cell-credit mask, not raw designation fractions. Preparing again
-    for the same landscape reuses the matrix; close before changing landscapes.
+    Attributes
+    ----------
+    recipe : ConnectivityRecipe
+        Pixel-patch recipe with eight-neighbour movement and complete links,
+        without a minimum patch area, link cost limit or graph threshold.
+    capacity_mode : str
+        `all_habitat` scores all cell capacities. `protected_habitat` counts
+        capacities only in cells that meet the problem's protection threshold.
+    _graph : FixedGraph or None
+        Internal matrix of path probabilities, held between preparation and closing.
+    _landscape : Landscape or None
+        Internal reference to the landscape for which the matrix was prepared.
     """
 
     recipe: ConnectivityRecipe
@@ -78,9 +125,19 @@ class FixedGraphEvaluator:
 
     @property
     def settings(self) -> RecipeSettings:
+        """The recipe settings and capacity mode used to identify reusable scores."""
         return {**self.recipe.to_mapping(), "capacity_mode": self.capacity_mode}
 
     def prepare(self, problem) -> None:
+        """Prepare the path-probability matrix for the problem's landscape.
+
+        Parameters
+        ----------
+        problem : Problem
+            Planning problem using only built-in `Protect` interventions. Calls
+            for the same landscape reuse the matrix. Close the scorer before
+            preparing a different landscape.
+        """
         for name, intervention in problem.interventions.items():
             if type(intervention) is not Protect:
                 raise ValueError(
@@ -102,6 +159,20 @@ class FixedGraphEvaluator:
         object.__setattr__(self, "_graph", graph)
 
     def evaluate(self, state) -> Indicators:
+        """Score cell capacities with the prepared probability matrix.
+
+        Parameters
+        ----------
+        state : RenderedState
+            State with the prepared habitat, resistance and cell size. An optional
+            capacity layer supplies finite nonnegative amounts confined to habitat.
+            Otherwise each habitat cell contributes its area before any protection mask.
+
+        Returns
+        -------
+        Indicators
+            PC, EC and the numerator N, with the recipe and cutoff error bounds.
+        """
         started = perf_counter()
         landscape = self._landscape
         if self._graph is None:
@@ -129,5 +200,6 @@ class FixedGraphEvaluator:
         )
 
     def close(self) -> None:
+        """Release the matrix and its landscape so the scorer can prepare another."""
         object.__setattr__(self, "_graph", None)
         object.__setattr__(self, "_landscape", None)

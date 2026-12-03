@@ -1,0 +1,138 @@
+# How a Policy Is Trained
+
+The observation tells you which choices a policy can make. The rewards
+tell you how those choices change the value of the plan. A policy assigns
+a probability to each available choice. During training it draws choices
+with those probabilities and learns from the rewards they earn.
+
+## One Plan per Episode
+
+An **environment** gives the policy an observation, takes its choice and
+returns the next observation and a reward. One episode starts with the
+empty plan. Each step adds one choice. The **action mask** has a `1` for
+each choice the policy can make and a `0` for each choice it cannot.
+The episode ends when the mask has no choices left.
+
+<figure markdown="span">
+  ![Diagram of one training episode in two steps. At each step the policy receives an observation with a mask of available choices, rates the choices, one choice is taken, and a reward that follows the change in the objective comes back. After two steps the plan is complete and the next episode starts.](../figures/episode.svg){ width="720" }
+  <figcaption>One episode with a budget of two choices.</figcaption>
+</figure>
+
+On a grid of single-cell units, the policy sees one raster layer for
+each layer the family chooses to show, encoded as nonnegative numbers.
+One extra layer marks cells with an available choice. The global values
+give the remaining account balances, the steps left and the last scored
+objective. If you give the environment several fixed problems, it takes the unit
+identifiers for its choices from the first problem. A cell with a different
+identifier can appear available in a later problem while the mask has no
+choice for it.
+
+For candidate polygons in a restoration case, the policy sees a row per
+candidate. The `plan` features always show whether each candidate has
+been selected and whether it is available. Across the whole case the
+policy sees the share of the budget left and the share of candidates
+selected. The `unit_valid_mask` distinguishes real rows from padding.
+
+| Feature group | What the row tells the policy |
+| --- | --- |
+| `geometry` | The count of cells the candidate could restore, the habitat share of its starting footprint and the mean finite starting resistance of the restorable cells. |
+| `surroundings` | Counts of starting habitat cells outside the footprint within three distances. |
+| `plan_surroundings` | Counts of cells the plan has restored in those same neighbourhoods. |
+| `first_gain` | The gain from choosing this candidate alone, relative to the empty-plan objective. |
+| `attributes` | Numeric columns from the candidates file, in their original units. |
+
+The [training settings](../reference/settings.md#the-training) include the
+first four feature groups by default.
+
+## Rewards and Their Scale
+
+Training gives a choice credit for the change it makes to the objective.
+The reward scale stays fixed for the episode so that the changes add up.
+For a positive scale, `now` and `previous` are the objectives at two
+successive scores, and `reward` is the change divided by `scale`.
+For an episode scored through its last choice, `reward_sum` is the sum
+of its rewards, and `final` and `empty` are the objectives of the final
+and empty plans.
+
+```text
+reward = (now - previous) / scale
+reward_sum = (final - empty) / scale
+```
+
+- With `reward_scale: initial_objective`, the scale is the empty-plan
+  objective, which must be positive. This is the default for a case.
+- With `reward_scale: static`, the objective supplies a scale for the
+  problem. A reference value is a fixed comparison value for one signal.
+  The objective can use its signals' reference values to set the scale.
+  For the probability of connectivity (PC), the reference value
+  assumes perfect connection among all existing habitat and all cells the
+  interventions declare restorable. It gives the policy a fixed point of
+  comparison even when the budget only allows a few choices. The
+  environment refuses a static scale if the objective cannot supply one.
+  If the scale is zero, an unchanged objective earns zero and a nonzero
+  change raises an error.
+
+The learner multiplies a later reward by `gamma` once for each step
+between the current choice and that reward. With the default of 1, every
+reward counts in full, so the policy learns from the whole change a plan makes.
+The returns in the training records always sum the rewards without a discount.
+
+With `scoring: every_step`, the environment requests a score after each
+choice. Each step then earns its own reward. With `scoring: end_only`,
+intermediate steps earn zero. The environment requests one score for the
+complete plan and gives the whole reward at that step. If a fixed problem has
+feasible choices outside the mask, the episode can end before the plan is
+complete. In that case `end_only` gives no final score.
+
+## Two Choices on Three Tiles
+
+On the three tiles in [What a Problem Is](problem.md), the budget allows
+two choices. Here [`AugurlEnv`][augurl.rl.env.AugurlEnv] shows the two
+tile layers and the availability layer as a raster one row high and three
+cells wide. Clearing the middle tile removes a negative contribution and
+makes that choice unavailable. Clearing the right tile costs some of the
+gain. The example scores the resulting plan to check the sum of the two
+rewards.
+
+```python
+--8<-- "examples/environment_step.py"
+```
+
+```text
+--8<-- "examples/environment_step.out"
+```
+
+## From Episodes to a Policy
+
+In one iteration of proximal policy optimisation (PPO), sampling workers
+play complete episodes with the current policy. The batch size
+(`train_batch_size`) is the target number of sampled steps. PPO uses the
+batch to adjust the probabilities so that choices with better returns
+than expected become more likely. The next iteration samples with the
+updated policy. The setting `num_env_runners` counts remote sampling
+workers. At zero, the main process plays the episodes itself.
+
+If a scorer fails during an episode, training drops that whole episode
+from the batch. At each iteration the trainer checks what share of the
+completed episodes it has dropped. A continuation restores the counts of completed and dropped episodes
+from the last recorded iteration. Episodes from a lost iteration do
+not enter the resumed count. A share above `max_drop_fraction` stops
+training. Five per cent is the default and the largest value a case settings file allows.
+
+Each run uses one seed. Each launch seeds the sampling workers anew, so
+[continuing a run](../guides/train.md#start-or-continue-training) can produce different plans from an uninterrupted
+training with the same seed.
+
+## Judging a Policy
+
+When you [judge a saved policy](../guides/train.md#judge-a-saved-policy), it
+builds its preferred plan by taking the available choice it rates highest
+at each step. For a draw, the same policy picks each choice according to
+the probabilities it assigns. A random plan picks from the available choices
+without using the policy.
+
+Judging scores the policy's plans alongside the random plans on the same
+case. For your own comparison, [run a solver](../guides/solvers.md) on the
+same problem. Compare its plan with the preferred plan using the same
+measure, scorer and recipe for both. If the solver uses the lesson's Python
+training recipe, use the preferred plan's `python_training` row.

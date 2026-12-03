@@ -1,6 +1,6 @@
 """Loading planning inputs and recording results."""
 
-from .config import BaselineMethod, BaselineSettings, PPOMethod, PPOSettings, RunConfig
+from .config import BaselineMethod, BaselineSettings, PPOMethod, PPOSettings, RunConfig, RunSettings
 from .load import load_case, load_problem
 from .plan import write_plan
 from .report import rebuild_table
@@ -13,6 +13,7 @@ __all__ = [
     "PPOSettings",
     "RunConfig",
     "RunLog",
+    "RunSettings",
     "load_case",
     "load_problem",
     "rebuild_table",

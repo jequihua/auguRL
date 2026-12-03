@@ -8,19 +8,20 @@ from torch import nn
 
 
 class RasterContextModule(TorchRLModule, ValueFunctionAPI):
-    """Two convolutions give each cell spatial context before shared scoring.
+    """A policy and value model with one action per raster cell.
 
-    ``model_config['hidden']`` sets the convolution and head width (default 32).
-    Actions follow the environment's row-major cell order; this model supports
-    one action per cell. Global features enter both the policy and value heads.
-    A fixed signed log1p transform precedes the network's dtype conversion so
-    finite float64 environment features need not fit the float32 numeric range.
-    Both masks are applied in the common forward path used by RLlib's inference,
-    exploration and training methods. Terminal observations may have no legal
-    action; callers must not sample an action from such an observation.
+    Two convolutions give each cell local context. The policy scores each
+    cell using its encoded features and the global vector. The value head
+    uses the mean across cells and the global vector. A signed logarithmic
+    transform precedes conversion to the network's numeric type.
+
+    `model_config["hidden"]` sets the width of the convolutions and heads
+    (default 32). Inference, exploration and training all mask unavailable
+    actions and invalid units. Do not sample from a terminal observation.
     """
 
     def setup(self):
+        """Build the convolutional encoder and the policy and value heads."""
         channels, height, width = self.observation_space["raster"].shape
         cells = height * width
         if (
@@ -68,22 +69,42 @@ class RasterContextModule(TorchRLModule, ValueFunctionAPI):
         return {Columns.ACTION_DIST_INPUTS: logits}
 
     def compute_values(self, batch, embeddings=None):
+        """Estimate the value of each raster observation in a batch.
+
+        Parameters
+        ----------
+        batch : dict
+            RLlib batch with raster layers and global features in `Columns.OBS`.
+        embeddings : tensor or None
+            Optional RLlib argument. The model computes features from the
+            observations in `batch`.
+
+        Returns
+        -------
+        torch.Tensor
+            One estimated value per observation.
+        """
         cells, glob = self._features(batch[Columns.OBS])
         return self.value_head(torch.cat((cells.mean(dim=1), glob), dim=-1)).squeeze(-1)
 
 
 class UnitScorerModule(TorchRLModule, ValueFunctionAPI):
-    """Shared row scoring with the mean of real rows and global context.
+    """A policy and value model with one action per unit row.
 
-    ``model_config['hidden']`` sets the encoder and head width (default 64).
-    There is one action per unit. Selected or unaffordable real rows still enter
-    the mean; padded rows never do. As in the raster module, a signed log1p
-    transform keeps finite float64 inputs representable by the network dtype.
-    All three forward modes apply both masks. Terminal observations have no
-    legal action and must not be sampled, but still have a finite value.
+    A shared encoder combines each row with global features. The policy
+    scores each row using both its encoding and the mean encoding of the
+    real rows. Selected or unaffordable units contribute to the mean.
+    Padding is excluded. The value head uses that mean and the global
+    features. A signed logarithmic transform precedes conversion to the
+    network's numeric type.
+
+    `model_config["hidden"]` sets the encoder and head width (default 64).
+    Inference, exploration and training all mask unavailable actions and
+    invalid units. Do not sample from a terminal observation.
     """
 
     def setup(self):
+        """Build the shared unit encoder and the policy and value heads."""
         units, features = self.observation_space["units"].shape
         if (
             self.action_space.n != units
@@ -133,5 +154,21 @@ class UnitScorerModule(TorchRLModule, ValueFunctionAPI):
         return {Columns.ACTION_DIST_INPUTS: raw.masked_fill(~legal, torch.finfo(raw.dtype).min)}
 
     def compute_values(self, batch, embeddings=None):
+        """Estimate the value of each unit observation in a batch.
+
+        Parameters
+        ----------
+        batch : dict
+            RLlib batch containing unit rows, global features and the real-unit
+            mask in `Columns.OBS`.
+        embeddings : tensor or None
+            Optional RLlib argument. The model computes features from the
+            observations in `batch`.
+
+        Returns
+        -------
+        torch.Tensor
+            One estimated value per observation, including terminal observations.
+        """
         _, pooled, glob = self._features(batch[Columns.OBS])
         return self.value_head(torch.cat((pooled, glob), dim=-1)).squeeze(-1)

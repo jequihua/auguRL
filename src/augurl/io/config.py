@@ -1,15 +1,65 @@
 """Closed, typed settings for the methods currently provided by augurl."""
 
+import os
 from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
 
-MAX_ENV_RUNNERS = 16
+MAX_ENV_RUNNERS = 4096
 LogLevel = Literal["DEBUG", "INFO", "WARN", "WARNING", "ERROR", "CRITICAL"]
+
+
+def available_processors() -> int:
+    """Count the processors available to this process.
+
+    Returns
+    -------
+    int
+        Size of the process's affinity set where supported, otherwise the
+        machine's processor count or one if that count is unknown.
+    """
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))  # pyright: ignore[reportAttributeAccessIssue]  # POSIX only.
+    return os.cpu_count() or 1
+
+
+def resolve_env_runners(value: int | Literal["auto"], available: int | None = None) -> int:
+    """Resolve the sampling worker count, reserving one processor for the main process.
+
+    Parameters
+    ----------
+    value : int or Literal["auto"]
+        Validated worker setting. With `auto`, use the available processors
+        less one, up to 4096 workers.
+    available : int or None
+        Number of processors available to the process. By default, use
+        `available_processors()`.
+
+    Returns
+    -------
+    int
+        Number of sampling workers for this launch.
+
+    Raises
+    ------
+    ValueError
+        The requested worker count leaves no processor for the main process.
+    """
+    if available is None:
+        available = available_processors()
+    limit = available - 1
+    if value == "auto":
+        return min(limit, MAX_ENV_RUNNERS)
+    if value > limit:
+        raise ValueError(
+            f"num_env_runners is {value}, but the limit here is {limit}: "
+            f"one fewer than the processors this process may use ({available}); lower it or set auto"
+        )
+    return value
 
 
 def validate_sample_timeout(value: object) -> int | float:
@@ -23,15 +73,49 @@ class _ConfigModel(BaseModel):
 
 
 class BaselineSettings(_ConfigModel):
-    """The baselines have no settings beyond the run's random seed."""
+    """An empty settings model for a baseline method in a run configuration."""
 
 
 class PPOSettings(_ConfigModel):
-    """Settings of build_ppo_config, without importing the RL package."""
+    """Sampling, learning and scoring settings for a PPO policy.
 
-    num_env_runners: int = Field(default=0, ge=0, le=MAX_ENV_RUNNERS)
+    Attributes
+    ----------
+    num_env_runners : int or Literal["auto"]
+        Number of remote sampling workers, from zero to 4096, or `auto`
+        to leave one processor for the main process. Zero samples in the
+        local process.
+    train_batch_size : int
+        Target number of sampled steps in one training batch.
+    lr : float
+        Positive learning rate.
+    gamma : float
+        Weight of a reward one step later, above 0 and at most 1. At 1, every reward counts in full.
+    num_epochs : int
+        Number of passes over the batch.
+    minibatch_size : int
+        Number of steps per learner minibatch.
+    hidden : int
+        Width of the model's hidden layers.
+    max_drop_fraction : float
+        Largest allowed fraction of completed episodes dropped after
+        scoring failures, checked across workers after each iteration.
+    scoring : str
+        `"every_step"` scores each choice. With `"end_only"` the episode
+        earns its reward at completion.
+    reward_scale : str
+        `"static"` uses the problem's fixed reward scale.
+        `"initial_objective"` uses the positive empty-plan objective.
+    sample_timeout_s : float
+        Maximum wait for remote sampling, from 1 to 604800 seconds.
+    log_level : str
+        RLlib logging level, `"ERROR"` by default.
+    """
+
+    num_env_runners: Annotated[int, Field(ge=0, le=MAX_ENV_RUNNERS)] | Literal["auto"] = 0
     train_batch_size: int = Field(default=4000, gt=0)
     lr: float = Field(default=5e-4, gt=0, allow_inf_nan=False)
+    gamma: float = Field(default=1.0, gt=0, le=1, allow_inf_nan=False)
     num_epochs: int = Field(default=6, gt=0)
     minibatch_size: int = Field(default=500, gt=0)
     hidden: int = Field(default=32, gt=0)
@@ -42,7 +126,87 @@ class PPOSettings(_ConfigModel):
     log_level: LogLevel = "ERROR"
 
 
+class RunSettings(PPOSettings):
+    """PPO settings, output folder and limits for a training launch.
+
+    Attributes
+    ----------
+    num_env_runners : int or Literal["auto"]
+        Number of remote sampling workers, from zero to 4096, or `auto`
+        to leave one processor for the main process. Zero samples in the
+        local process.
+    train_batch_size : int
+        Target number of sampled steps in one training batch.
+    lr : float
+        Positive learning rate.
+    gamma : float
+        Weight of a reward one step later, above 0 and at most 1. At 1, every reward counts in full.
+    num_epochs : int
+        Number of passes over the batch.
+    minibatch_size : int
+        Number of steps per learner minibatch, at most `train_batch_size`.
+    hidden : int
+        Width of the model's hidden layers.
+    max_drop_fraction : float
+        Largest allowed fraction of completed episodes dropped after
+        scoring failures, checked across workers after each iteration.
+    scoring : str
+        `"every_step"` scores each choice. With `"end_only"` the episode
+        earns its reward at completion.
+    reward_scale : str
+        `"static"` uses the problem's fixed reward scale.
+        `"initial_objective"` uses the positive empty-plan objective.
+    sample_timeout_s : float
+        Maximum wait for remote sampling, from 1 to 604800 seconds.
+    log_level : str
+        RLlib logging level, `"ERROR"` by default.
+    run_folder : Path
+        Folder for settings, checkpoints and iteration records. A relative
+        path resolves against the current working directory.
+    iterations : int
+        Target total number of completed iterations, including earlier launches.
+    hours : float
+        Wall-clock allowance for this launch, in hours.
+    seed : int
+        Unsigned 32-bit run seed. The first launch also needs room in that
+        range for each sampling worker's index.
+    best_policy_every : int or None
+        Interval in iterations between scores of the policy's preferred plan.
+        With `None`, the run skips periodic policy scoring.
+    """
+
+    run_folder: Path
+    iterations: int = Field(gt=0)
+    hours: float = Field(gt=0, allow_inf_nan=False)
+    seed: int = Field(default=42, ge=0, lt=2**32)
+    best_policy_every: int | None = Field(default=None, ge=1)
+
+    @field_validator("run_folder", mode="before")
+    @classmethod
+    def _resolve_folder(cls, value):
+        if not isinstance(value, (str, Path)) or (isinstance(value, str) and not value.strip()):
+            raise ValueError("run_folder must be a nonempty path")
+        return Path(value).resolve()
+
+    @model_validator(mode="after")
+    def _check_batch_sizes(self):
+        if self.minibatch_size > self.train_batch_size:
+            raise ValueError("minibatch_size must not exceed train_batch_size")
+        return self
+
+
 class BaselineMethod(_ConfigModel):
+    """A baseline solver named in a run configuration.
+
+    Attributes
+    ----------
+    name : str
+        One of `random`, `greedy`, `greedy_gain_per_cost`, `local_search`,
+        `enumerate` or `integer_programme`.
+    settings : BaselineSettings
+        Empty settings model, supplied by default.
+    """
+
     name: Literal[
         "random",
         "greedy",
@@ -55,6 +219,16 @@ class BaselineMethod(_ConfigModel):
 
 
 class PPOMethod(_ConfigModel):
+    """A PPO training method named in a run configuration.
+
+    Attributes
+    ----------
+    name : str
+        Method name, `ppo`.
+    settings : PPOSettings
+        Training options. Omit for the defaults in `PPOSettings`.
+    """
+
     name: Literal["ppo"] = "ppo"
     settings: PPOSettings = Field(default_factory=PPOSettings)
 
@@ -63,12 +237,36 @@ MethodConfig = Annotated[BaselineMethod | PPOMethod, Field(discriminator="name")
 
 
 class RunConfig(_ConfigModel):
+    """The name, seed and methods recorded for a run.
+
+    Attributes
+    ----------
+    name : str
+        Run name beginning with an ASCII letter or digit. Later characters
+        may also be full stops, underscores or hyphens.
+    seed : int
+        Nonnegative random seed, 42 by default.
+    methods : list of BaselineMethod or PPOMethod
+        One or more methods with their settings.
+    """
+
     name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     seed: int = Field(default=42, ge=0)
     methods: list[MethodConfig] = Field(min_length=1)
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "RunConfig":
-        """Load YAML as data and report validation errors with their key paths."""
+        """Read and validate a run configuration from YAML.
+
+        Parameters
+        ----------
+        path : str or Path
+            UTF-8 YAML file containing the run name, methods and optional seed.
+
+        Returns
+        -------
+        RunConfig
+            Validated settings for this run.
+        """
         with Path(path).open(encoding="utf-8") as stream:
             return cls.model_validate(yaml.safe_load(stream))

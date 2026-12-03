@@ -1,0 +1,11 @@
+Random: [0, 1], PC 0.000194156
+Greedy: [0, 3], PC 0.000226733
+Greedy by cost: [0, 3], PC 0.000226733
+Local search: [0, 3], PC 0.000226733
+Enumeration: [0, 3], PC 0.000226733
+PC after scoring each plan again:
+Random: 0.000194156
+Greedy: 0.000226733
+Greedy by cost: 0.000226733
+Local search: 0.000226733
+Enumeration: 0.000226733

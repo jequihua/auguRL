@@ -2,10 +2,13 @@
 
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
-from contextlib import contextmanager
+import time
+from collections import UserDict
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import get_args
 
@@ -18,7 +21,7 @@ from augurl.io.config import MAX_ENV_RUNNERS, LogLevel, validate_sample_timeout
 from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
 
 from .callbacks import DropFailedEpisodes, EvaluationFailed, runner_episode_counts
-from .env import AugurlEnv, validate_scoring_settings
+from .env import AugurlEnv, _EpisodeInfo, validate_scoring_settings
 from .models import RasterContextModule, UnitScorerModule
 from .ray_compat import ppo_storage, windows_ray_start_ports
 from .sampling import scenario_id_at
@@ -28,6 +31,7 @@ DEFAULT_PPO_SETTINGS = {
     "seed": 42,
     "train_batch_size": 4000,
     "lr": 5e-4,
+    "gamma": 1.0,
     "num_epochs": 6,
     "minibatch_size": 500,
     "hidden": 32,
@@ -77,22 +81,33 @@ class ProblemEnv(AugurlEnv):
             options["scenario_id"] = scenario_id_at(self.run_seed, self.runner_index, number, self.problem_ids)
         observation, info = super().reset(seed=seed, options=options)
         self.episode_number = number
+        # Gymnasium reserves underscore-prefixed keys in nested dicts. Carry the routes as one mapping.
+        self._score_routes: UserDict[str, int] = UserDict()
+        self._scoring_seconds = 0.0
         return observation, self._scenario_info(info)
 
     def _scenario_info(self, info):
-        details = dict(info, scenario_id=self.problem_id, episode_number=self.episode_number)
+        details: _EpisodeInfo = dict(info, scenario_id=self.problem_id, episode_number=self.episode_number)
         if self._episode_done:
             details["scores"] = self.episode_score_requests
+            details["score_routes"] = self._score_routes
+            details["scoring_seconds"] = self._scoring_seconds
             if self._pending_empty_plan_scores:
                 details["scores_empty_plan"] = self._pending_empty_plan_scores
                 self._pending_empty_plan_scores = 0
         return details
 
     def _score_plan(self, plan):
+        started = time.perf_counter()
         try:
-            return super()._score_plan(plan)
+            score = super()._score_plan(plan)
         except Exception as error:
             raise EvaluationFailed("evaluation failed for the validated plan") from error
+        finally:
+            self._scoring_seconds += time.perf_counter() - started
+        route = score.indicators.route
+        self._score_routes[route] = self._score_routes.get(route, 0) + 1
+        return score
 
     def step(self, action):
         try:
@@ -132,6 +147,7 @@ def build_ppo_config(
     seed=42,
     train_batch_size=4000,
     lr=5e-4,
+    gamma=1.0,
     num_epochs=6,
     minibatch_size=500,
     hidden=32,
@@ -145,22 +161,74 @@ def build_ppo_config(
     sample_timeout_s=60.0,
     log_level="ERROR",
 ):
-    """Build synchronous PPO with one CPU learner.
+    """Configure synchronous PPO with a local CPU learner.
 
-    ``problem_factory`` is a zero-argument callable returning the problems for
-    one AugurlEnv. Alternatively, ``scenario_factory(id)`` builds a problem only
-    when needed, from ``scenario_ids`` (which may be a large range). The first
-    ID establishes the spaces; generated problems must fit them. Unit features
-    select UnitScorerModule; ``max_units`` bounds generated unit counts.
-    Each runner has one environment and one computation thread. The drop limit
-    is checked across all runners' completed episodes after each iteration.
-    Gymnasium's random-action checker is disabled because it ignores the mask;
-    unavailable actions intentionally raise in AugurlEnv.
-    ``scoring`` and ``reward_scale`` select AugurlEnv's scoring schedule and
-    fixed reward denominator; the defaults retain scoring at every step and
-    the problem's static scale.
-    ``sample_timeout_s`` limits the wait for a remote sampling worker
-    to 1 through 604800 seconds (default 60).
+    Each sampling worker uses one environment and one computation thread.
+    Sampling collects complete episodes and drops those that fail during
+    scoring. Supply one of the two problem factories.
+
+    Parameters
+    ----------
+    problem_factory : callable or None
+        Zero-argument factory returning the fixed problem, sequence or
+        mapping accepted by `AugurlEnv`.
+    num_env_runners : int
+        Remote sampling workers, from 0 to 4096. Zero samples locally.
+    seed : int
+        Nonnegative run seed for RLlib and for picking scenarios on
+        each sampling worker.
+    train_batch_size : int
+        Target number of sampled steps in each training batch.
+    lr : float
+        Learning rate.
+    gamma : float
+        Weight of a reward one step later, above 0 and at most 1. At 1, every reward counts in full.
+    num_epochs : int
+        Passes over each training batch.
+    minibatch_size : int
+        Steps in each learner minibatch.
+    hidden : int
+        Width of the policy module's hidden layers.
+    max_drop_fraction : float
+        Maximum share of completed episodes that may fail scoring across
+        workers, checked after each iteration. At least zero and below one.
+    scenario_factory : callable or None
+        Factory taking a scenario ID and returning a problem that fits the
+        observation and action spaces established by the first ID.
+    scenario_ids : sequence or None
+        Nonempty ordered IDs for `scenario_factory`. A range is sufficient.
+    feature_function : callable or None
+        Function returning feature rows per unit and a global vector for
+        a problem and score. Supply it for the unit model. Omit it for the
+        raster model, which needs one action per cell.
+    max_units : int or None
+        Number of action slots for unit features, including padding. At
+        least the largest unit count used in an episode.
+    scoring : str
+        `"every_step"` scores each choice. `"end_only"` scores the
+        completed plan and gives zero reward on preceding steps.
+    reward_scale : str
+        `"static"` uses the problem's fixed scale. `"initial_objective"`
+        uses the positive objective of the empty plan.
+    sample_timeout_s : float
+        Maximum wait for remote sampling, in seconds, from 1 to 604800
+        inclusive. The default is 60.
+    log_level : str
+        RLlib logging level, one of `DEBUG`, `INFO`, `WARN`, `WARNING`,
+        `ERROR` and `CRITICAL`.
+
+    Returns
+    -------
+    PPOConfig
+        CPU configuration with the policy model, environment and failed
+        episode handling set up for the supplied problems.
+
+    Raises
+    ------
+    ValueError
+        The two factory settings or scenario IDs are inconsistent, or the
+        worker count, seed, discount, scoring mode, reward scale, timeout, logging
+        level or drop fraction is invalid.
     """
     validate_scoring_settings(scoring, reward_scale)
     if (
@@ -170,6 +238,8 @@ def build_ppo_config(
     ):
         raise ValueError(f"num_env_runners must be from 0 to {MAX_ENV_RUNNERS}")
     validate_sample_timeout(sample_timeout_s)
+    if isinstance(gamma, bool) or not isinstance(gamma, (int, float)) or not 0 < gamma <= 1:
+        raise ValueError("gamma must be above 0 and at most 1")
     if log_level not in get_args(LogLevel):
         raise ValueError("log_level must be a standard logging level")
     if isinstance(max_drop_fraction, bool) or not math.isfinite(max_drop_fraction) or not 0 <= max_drop_fraction < 1:
@@ -217,7 +287,7 @@ def build_ppo_config(
             )
         )
         .training(
-            gamma=1.0,
+            gamma=gamma,
             lr=lr,
             train_batch_size_per_learner=train_batch_size,
             num_epochs=num_epochs,
@@ -229,13 +299,34 @@ def build_ppo_config(
 
 @contextmanager
 def ppo_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None):
-    """Build PPO, then stop it and wait for this runtime's processes to exit.
+    """Run PPO in a local Ray runtime for the duration of the context.
 
-    Ray is always started locally; an already initialized runtime is refused.
-    Tune output stays under ``temp_dir``. Ray uses a fresh short temporary
-    directory, retained on error and passed to ``on_runtime_error`` if supplied.
-    Process-local environment and thread settings are restored afterwards.
-    Native shutdown owns process cleanup.
+    On exit, stop the algorithm and shut down Ray, waiting for its
+    processes. Restore the process's thread and environment settings.
+
+    Parameters
+    ----------
+    config : PPOConfig
+        PPO configuration, including the number of remote sampling workers.
+    temp_dir : str or Path
+        Directory for Tune output. Ray uses a separate temporary directory
+        for runtime logs.
+    log_to_driver : bool
+        Forward Ray worker logs to the driver.
+    on_runtime_error : callable or None
+        Call with the path of the retained runtime directory when an error
+        escapes the runtime context.
+
+    Yields
+    ------
+    PPO
+        Algorithm available inside the context manager.
+
+    Raises
+    ------
+    RuntimeError
+        Ray already has an initialised runtime in this process, or the
+        Windows temporary folder path is longer than 108 characters.
     """
     if ray.is_initialized():
         raise RuntimeError("ppo_session needs its own local Ray runtime")
@@ -282,10 +373,64 @@ def ppo_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None)
                 os.environ[name] = value
 
 
+_ENDED = "augurl-ended"
+_RUNTIME_FOLDER = re.compile(r"ar-[a-z0-9_]{8}")
+
+
+def _remove_marked(folder):
+    """Keep the mark until the contents are gone so a later launch can retry."""
+    for name in os.listdir(folder):
+        if name != _ENDED:
+            path = os.path.join(folder, name)
+            shutil.rmtree(path, ignore_errors=True)
+            with suppress(OSError):
+                os.unlink(path)
+    if os.listdir(folder) == [_ENDED]:
+        mark = Path(folder, _ENDED)
+        mark.unlink()
+        try:
+            os.rmdir(folder)
+        except OSError:
+            mark.touch()
+            raise
+
+
+def _remove_ended_folders(parent):
+    """Remove runtime folders that an earlier training marked as ended."""
+    try:
+        with os.scandir(parent) as entries:
+            candidates = list(entries)
+    except OSError:
+        return
+    for entry in candidates:
+        name = entry.name.removesuffix(".gone")
+        try:
+            if (
+                not _RUNTIME_FOLDER.fullmatch(name)
+                or not entry.is_dir(follow_symlinks=False)
+                or getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
+                or not os.path.isfile(os.path.join(entry.path, _ENDED))
+            ):
+                continue
+            path = entry.path
+            if name == entry.name:
+                path += ".gone"
+                os.rename(entry.path, path)
+            _remove_marked(path)
+        except OSError:
+            continue
+
+
 @contextmanager
 def ray_runtime_directory(on_error=None):
-    """Keep native Ray diagnostics on failure and release scratch on success."""
+    """Keep failed Ray diagnostics and retry cleanup of successful runs on Windows."""
     parent = "/tmp" if sys.platform.startswith("linux") else tempfile.gettempdir()
+    if sys.platform == "win32":
+        if len(parent) > 108:
+            raise RuntimeError(
+                f"temporary folder too long for Ray on Windows ({len(parent)} characters, at most 108): {parent}"
+            )
+        _remove_ended_folders(parent)
     directory = tempfile.mkdtemp(prefix="ar-", dir=parent)
     try:
         yield directory
@@ -296,3 +441,6 @@ def ray_runtime_directory(on_error=None):
     else:
         # Windows may keep a native log handle open until the driver exits.
         shutil.rmtree(directory, ignore_errors=os.name == "nt")
+        if sys.platform == "win32" and os.path.isdir(directory):
+            with suppress(OSError):
+                Path(directory, _ENDED).touch()

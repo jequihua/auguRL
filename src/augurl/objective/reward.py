@@ -10,10 +10,28 @@ DEFAULT_REWARD_SCALE = "static"
 
 
 def reward(now: float, previous: float, scale: float) -> float:
-    """Return (now - previous) / scale, without updating either reference.
+    """Divide the change in objective value by the fixed reward scale.
 
-    With zero creditable habitat S is exactly zero. A zero objective change
-    then earns zero; a nonzero change has no defined normalisation and raises.
+    Parameters
+    ----------
+    now : float
+        Finite objective value of the current plan.
+    previous : float
+        Finite objective value at the previous score, in the same units.
+    scale : float
+        Finite, nonnegative reward scale for the problem.
+
+    Returns
+    -------
+    float
+        Current value minus the previous value, divided by the scale.
+        When the scale and the change are both zero, the reward is zero.
+
+    Raises
+    ------
+    ValueError
+        An input or the resulting reward is nonfinite, the scale is negative,
+        or the scale is zero for a nonzero change.
     """
     if not all(math.isfinite(value) for value in (now, previous, scale)) or scale < 0:
         raise ValueError("reward inputs must be finite and scale nonnegative")

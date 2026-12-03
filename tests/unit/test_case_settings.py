@@ -103,6 +103,12 @@ def test_block_minimum_area_must_be_positive_and_finite(required, value):
         CaseTrainingSettings(**required, patches="block", block_size=3, min_patch_area=value)
 
 
+def test_settings_file_accepts_whole_number_discount(tmp_path):
+    path = tmp_path / "settings.yaml"
+    path.write_text("case_folder: case\nrun_folder: run\nbudget: 2\ndistance: 4\niterations: 1\nhours: 1\ngamma: 1\n")
+    assert CaseTrainingSettings.from_yaml(path).gamma == 1.0
+
+
 def test_yaml_anchors_relative_paths_and_preserves_absolute_paths(required, tmp_path):
     path = tmp_path / "configuration" / "settings.yaml"
     path.parent.mkdir()
@@ -157,7 +163,7 @@ def test_yaml_anchors_relative_paths_and_preserves_absolute_paths(required, tmp_
         ("seed", 2**32),
         ("feature_groups", ["typo"]),
         ("feature_groups", "geometry"),
-        ("num_env_runners", 17),
+        ("num_env_runners", 4097),
         ("reward_scale", "raw"),
         ("sample_timeout_s", False),
         ("sample_timeout_s", 0.999),
@@ -178,7 +184,8 @@ def test_graphab_link_limits_refuse_invalid_values(required, field, value):
         CaseTrainingSettings(**required, **{field: value})
 
 
-def test_fresh_run_rejects_worker_seed_overflow_before_creating_folder(required):
+def test_fresh_run_rejects_worker_seed_overflow_before_creating_folder(required, monkeypatch):
+    monkeypatch.setattr("augurl.io.config.available_processors", lambda: 2)
     settings = CaseTrainingSettings(**required, seed=2**32 - 1, num_env_runners=1)
     with pytest.raises(ValueError, match="seed.*num_env_runners"):
         train_case(settings)

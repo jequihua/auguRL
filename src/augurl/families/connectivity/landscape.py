@@ -21,7 +21,31 @@ CONNECTIVITY_LAYERS = tuple(_OBSERVATION_LAYERS)
 
 
 def connectivity_landscape(habitat, resistance, cell_size) -> Landscape:
-    """Build the two layers on a square-cell grid, with NaN marking barriers."""
+    """Build a square-cell landscape with habitat and movement resistance layers.
+
+    Parameters
+    ----------
+    habitat : array_like
+        Nonempty two-dimensional mask of habitat cells, given as booleans or
+        zeroes and ones.
+    resistance : array_like
+        Positive finite movement resistance on the same grid. Use `NaN` for
+        a barrier outside habitat.
+    cell_size : float
+        Positive side length of a square cell in map units.
+
+    Returns
+    -------
+    Landscape
+        Landscape containing the boolean habitat and floating-point resistance
+        layers. The observation encoder represents barriers with zero resistance.
+
+    Raises
+    ------
+    ValueError
+        The layers have different shapes, are empty or are not two-dimensional,
+        their values are invalid, or a habitat cell lies on a barrier.
+    """
     habitat = np.asarray(habitat)
     resistance = np.asarray(resistance, dtype=float)
     if habitat.shape != resistance.shape:
@@ -90,6 +114,25 @@ def patch_capacity(state) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Restore(SetLayers):
+    """A restoration intervention that sets habitat and resistance on covered cells.
+
+    Parameters
+    ----------
+    eligible : frozenset[int]
+        IDs of units eligible for restoration.
+    habitat_resistance : float
+        Finite positive movement resistance to assign to restored cells.
+    costs : Mapping[str, int | float | str], optional
+        Fixed amount or unit attribute to charge for each account. The
+        default charge is one selection.
+
+    Attributes
+    ----------
+    values : Mapping
+        Layer assignments for each restored cell, with `habitat` set to true
+        and `resistance` set to `habitat_resistance`.
+    """
+
     values: Mapping = field(init=False, repr=False)
     habitat_resistance: float
     name: ClassVar[str] = "restore"
@@ -103,13 +146,57 @@ class Restore(SetLayers):
         super().__post_init__()
 
     def restored_cells(self, units, unit_id: int):
-        """A subclass changing the habitat footprint must declare its cells here."""
+        """Find the cells to restore for a unit.
+
+        Parameters
+        ----------
+        units : Units
+            Planning units with cell indices and coverage fractions.
+        unit_id : int
+            ID of the proposed restoration unit.
+
+        Returns
+        -------
+        numpy.ndarray
+            Flat row-major indices of cells at least half covered by the unit.
+            Subclasses that change the restoration footprint override this method.
+        """
         return super().covered_cells(units, unit_id)
 
     def covered_cells(self, units, unit_id: int):
+        """Find the cells that receive the restoration's layer values.
+
+        Parameters
+        ----------
+        units : Units
+            Planning units on the landscape.
+        unit_id : int
+            ID of the unit being restored.
+
+        Returns
+        -------
+        numpy.ndarray
+            Flat cell indices supplied by `restored_cells`.
+        """
         return self.restored_cells(units, unit_id)
 
     def changes(self, layers, units, unit_id: int) -> bool:
+        """Check whether the restoration footprint includes any non-habitat cell.
+
+        Parameters
+        ----------
+        layers : Mapping[str, numpy.ndarray]
+            Landscape layers containing the habitat raster used in the check.
+        units : Units
+            Planning units that supply the footprint.
+        unit_id : int
+            ID of the proposed restoration unit.
+
+        Returns
+        -------
+        bool
+            True when at least one cell in the restoration footprint lacks habitat.
+        """
         return bool(np.any(layers["habitat"].flat[self.restored_cells(units, unit_id)] == 0))
 
 

@@ -29,7 +29,23 @@ def _grid_layers(layers, shape, *, copy):
 
 @dataclass(frozen=True, eq=False)
 class Landscape:
-    """A grid and its rasters, with ordered encoders for raster observations."""
+    """A square-cell grid with named raster layers.
+
+    Parameters
+    ----------
+    shape : tuple[int, int]
+        Number of rows and columns, each at least one.
+    cell_size : float
+        Side length of one cell in grid distance units, such as metres.
+        Must be finite and positive.
+    layers : Mapping[str, numpy.ndarray]
+        Numeric or boolean raster for each layer name. Each raster must
+        have the grid shape. The landscape keeps a read-only copy.
+    observation_layers : Mapping[str, Callable], optional
+        Function for each layer to include in a raster observation, in
+        observation order. Each function takes the named raster and returns
+        its encoded array. Defaults to an empty mapping.
+    """
 
     shape: tuple[int, int]
     cell_size: float
@@ -63,8 +79,10 @@ class Landscape:
 
     @property
     def cell_area(self) -> float:
+        """Area of one cell in squared grid distance units."""
         return self.cell_size * self.cell_size
 
     @property
     def domain_area(self) -> float:
+        """Area of all cells in squared grid distance units."""
         return math.prod(self.shape) * self.cell_area

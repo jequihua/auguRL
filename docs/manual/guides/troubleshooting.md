@@ -1,0 +1,36 @@
+# Troubleshooting
+
+Use the message from training, judging or comparing scorers to find your
+next step. An ellipsis (`…`) stands for a path, count or other value.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `Ray's helper processes did not start within … seconds.` | The trainer waited 300 seconds for Ray's helpers. In an earlier trial, Ray started them through `uv` and they could not find the environment. The package disables that behaviour. A launch through `uv run` with this setting has not been tried. | Activate the package environment and start training with its Python. Check the Ray logs if startup still fails. |
+| A cluster launch ends before its first iteration and Ray reports that the node timed out during startup. | Ray's helper processes can take too long to import Python packages from a network file system. | [Build the environment on the node's disk](cluster.md#keep-the-environment-on-the-nodes-disk). |
+| `run_folder must be new or empty: …` | The folder already contains files. Even a first launch that stopped during case preparation leaves files behind. | Choose a new or empty folder for a new run. To resume training in its original folder, use `--continue`. The same option retries a first launch that stopped during case preparation. |
+| `cannot continue: first_gains.json is missing from the run folder` | The run has finished iterations, but its folder no longer contains `first_gains.json`. | Restore the file from a copy, or start a new run in a new or empty folder. |
+| `run_folder has no resumable training state` | You requested a continuation in a folder without the training lock file. | Set `run_folder` to the folder of the run you want to resume. For a new run, choose a new or empty folder and omit `--continue`. |
+| `cannot change … when continuing a run` | A setting fixed on the first launch differs in this launch. | Restore the named setting to its value in `settings.json`. To train with the new value, start a separate run. If the first launch stopped during case preparation, use a new or empty folder for the corrected setting. |
+| `num_env_runners is …, but the limit here is …: one fewer than the processors this process may use (…); lower it or set auto` | The requested workers would leave no processor for the main process. | Lower `num_env_runners` to the limit shown or set it to `auto`. |
+| `this run folder has room for … sampling workers a launch: set num_env_runners to at most …, or start a new run folder for more` | The requested worker count exceeds the space between launch seeds in this run folder. | Set `num_env_runners` to the limit shown or fewer. For more workers, start a new run in a new or empty folder. |
+| On Windows, training fails while writing a file deep inside the run folder. | A full run-folder path longer than about 165 characters can put a checkpoint file beyond the Windows path limit. | Choose a short run-folder name near the root of a drive for the new run. |
+| `temporary folder too long for Ray on Windows (… characters, at most 108): …` | Ray creates folders under the system temporary folder. Their paths would exceed the Windows path limit. | Set `TEMP` to a short folder that exists. If `TMPDIR` is set, Python reads it first. Then retry the run with `--continue`. |
+| `the Graphab training scorer needs its tools: …` | With `producer: graphab`, `train` or `judge` could not find a tool. The message ends with `Graphab JAR missing` if no JAR was named, or `Graphab JAR not found:` and the path if the named file does not exist. If no Java was named and none is on `PATH`, it reports `Java missing`, alone or after the JAR message. | Name the tools with `--graphab-jar` and `--java` or in the `graphab_jar` and `java` settings. A relative path in an option starts at the working directory. In the settings file it starts at that file's directory. A bare `java` or `java.exe` names a command. `judge` uses the saved settings unless its options name other tools. If a first launch stopped with this message, retry it with `--continue`. |
+| `Java could not be started (…): …` | Graphab's scorer could not start the Java command or executable you named. | Name a working Java 17 command or executable. |
+| `Graphab JAR missing`, `Java missing` or both messages joined by a comma | `agree` could not find one or both comparison tools. A path to a missing file counts as a missing tool. | Supply the comparison with `--graphab-jar` for the Graphab 2.8.8 JAR and `--java` for Java 17. |
+| `producer graphab would compare Graphab with itself: choose another training scorer` | The settings file you gave `agree` names `producer: graphab`, so both scores would come from Graphab. | Give `agree` a settings file with `producer: reference` or with a scorer of your own. |
+| `Graphab is required: enable it and supply its JAR and Java executable` or `Graphab is required: supply its JAR and Java executable before training` | With `--require-graphab` or `require_graphab: true`, `judge` checks the comparison tools before judging and gives the first message. `train` checks them before training and gives the second. | Supply the tools with `--graphab-jar` and `--java`. If you disabled the comparison in Python, enable it with `use_graphab=True`. |
+| Judging names a missing tool above the scores and finishes successfully. | When the comparison is optional and the training scorer can run, the printed and saved tables begin with `Graphab unavailable (Graphab JAR missing). Python scores follow.` The reason can also be `Java missing` or `Graphab JAR, Java missing`. For another training scorer the line reads `Graphab comparison unavailable (…). Training scores follow.` The table has no `graphab_study` rows. | Under `graphab` in `results.json`, `status` is `unavailable`. Check `jar_found` and `java_found` to identify the missing tool. To include the comparison, run `judge` again with `--graphab-jar` and `--java` pointing to the files. |
+| `Dropped …/… completed episodes (…); configured limit is …` | The share of completed episodes that failed during scoring exceeded `max_drop_fraction`. | Read `failure_statistics` in `summary.json` for the counts. Check the scorer and the case inputs before retrying. |
+| `Extra inputs are not permitted` | The settings file contains a field the package does not recognise. | Correct the field name shown in the error or remove the extra field. |
+| `static reward scale unavailable; use reward_scale='initial_objective'` | The objective cannot supply a static reward scale for this problem. | If the empty plan has a positive objective, choose `reward_scale: initial_objective` for a new run. For a problem of your own, you can instead supply a static scale in the objective. |
+
+After a Ray runtime failure, open `summary.json` in the run folder.
+The failed launch's `ray_runtime_directory` gives the temporary folder
+where Ray kept its logs.
+
+## Where Next
+
+- [Train, Continue and Judge](train.md) gives the commands to resume a run or judge a saved policy.
+- [Score with Graphab](graphab.md) shows how to select the JAR and Java executable for a comparison.
+- [Limits and Support](../reference/limits.md) lists the tested platforms, worker limits and Windows path constraints.

@@ -13,6 +13,24 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Term:
+    """One signed, weighted contribution to an objective.
+
+    Attributes
+    ----------
+    name : str
+        Nonempty name of the signal or budget account that supplies the value.
+    weight : float
+        Finite, nonnegative multiplier for the scaled value. The default is one.
+    direction : str
+        `"maximise"` adds the contribution and `"minimise"` subtracts it.
+    scale : float
+        Finite, positive divisor expressed in the units of the source value.
+        The default is one.
+    source : str
+        `"indicator"` reads a signal from the scorer. `"account"` reads
+        the amount left in a budget account.
+    """
+
     name: str
     weight: float = 1.0
     direction: str = "maximise"
@@ -33,33 +51,78 @@ class Term:
 
 
 class ObjectiveProtocol(Protocol):
-    """The inputs, value and fixed reward scale of a planning objective.
+    """The contract for an objective that assigns one value to a plan.
 
-    Expose linear_terms only when they exactly describe the value. A subclass
-    of Objective that changes the sum must override linear_terms accordingly.
+    Declare the required signals and accounts, evaluate them with larger
+    values preferred, and report the static reward scale if one exists.
+    Supply linear terms only when their signed, scaled sum describes the
+    objective exactly, including in subclasses that override `evaluate`.
     """
 
     @property
-    def required_indicators(self) -> Collection[str]: ...
+    def required_indicators(self) -> Collection[str]:
+        """Names of the signals the scorer must provide."""
+        ...
 
     @property
-    def required_accounts(self) -> Collection[str]: ...
+    def required_accounts(self) -> Collection[str]:
+        """Names of the budget accounts whose balances the objective reads."""
+        ...
 
     @property
-    def linear_terms(self) -> tuple[Term, ...] | None: ...
+    def linear_terms(self) -> tuple[Term, ...] | None:
+        """Terms whose sum gives the objective, or `None` if undeclared."""
+        ...
 
-    def evaluate(self, indicators: Indicators, balances: Mapping[str, int | float]) -> float: ...
+    def evaluate(self, indicators: Indicators, balances: Mapping[str, int | float]) -> float:
+        """Compute the objective value for one plan.
 
-    def static_scale(self, references: Mapping[str, float]) -> float | None: ...
+        Parameters
+        ----------
+        indicators : Indicators
+            Signals measured for the plan, in each signal's units.
+        balances : Mapping[str, int | float]
+            Amount left in each budget account, in that account's units.
+
+        Returns
+        -------
+        float
+            Value of the objective. A larger value denotes a preferred plan.
+        """
+        ...
+
+    def static_scale(self, references: Mapping[str, float]) -> float | None:
+        """Give the fixed reward scale for a problem.
+
+        Parameters
+        ----------
+        references : Mapping[str, float]
+            Reference values supplied by signal families, keyed by signal
+            name and expressed in each signal's units.
+
+        Returns
+        -------
+        float or None
+            Divisor for changes in the objective, or `None` when the
+            objective has no static reward scale for these references.
+        """
+        ...
 
 
 @dataclass(frozen=True)
 class Objective:
-    """Maximise the signed, weighted sum of value / term.scale.
+    """A signed, weighted sum of signal values and remaining account balances.
 
-    Objective() uses PC and Objective("EC") uses EC. Explicit terms replace
-    that default sum; connectivity still names the basis of the separate
-    per-landscape reward scale. Neither kind of scale adapts to a plan.
+    Attributes
+    ----------
+    connectivity : str
+        `"PC"` (default) or `"EC"`. This signal supplies the default term
+        and selects the reference value for the static reward scale, even
+        when explicit terms are supplied.
+    terms : tuple of Term
+        Contributions to the objective, in summation order. Passing `None`
+        creates a single term for the selected connectivity signal. An
+        explicit tuple must contain at least one term.
     """
 
     connectivity: str = "PC"
@@ -75,19 +138,38 @@ class Objective:
 
     @property
     def required_indicators(self) -> tuple[str, ...]:
+        """Signal names read by signal terms, in term order."""
         assert self.terms is not None
         return tuple(term.name for term in self.terms if term.source == "indicator")
 
     @property
     def required_accounts(self) -> tuple[str, ...]:
+        """Budget account names read by account terms, in term order."""
         assert self.terms is not None
         return tuple(term.name for term in self.terms if term.source == "account")
 
     @property
     def linear_terms(self) -> tuple[Term, ...] | None:
+        """Terms that give the objective's signed, scaled sum."""
         return self.terms
 
     def evaluate(self, indicators: Indicators, balances: Mapping[str, int | float]) -> float:
+        """Combine a plan's signal values and account balances.
+
+        Parameters
+        ----------
+        indicators : Indicators
+            Measured signals, including a finite value for every signal term.
+        balances : Mapping[str, int | float]
+            Amount left in each account, including a finite balance for every
+            account term.
+
+        Returns
+        -------
+        float
+            Sum of the term values, each divided by its scale, multiplied by
+            its weight and signed according to its direction.
+        """
         assert self.terms is not None
         total = 0.0
         for term in self.terms:
@@ -104,4 +186,16 @@ class Objective:
         return total
 
     def static_scale(self, references: Mapping[str, float]) -> float | None:
+        """Look up the reward scale for the selected connectivity signal.
+
+        Parameters
+        ----------
+        references : Mapping[str, float]
+            Signal reference values by name, in each signal's units.
+
+        Returns
+        -------
+        float or None
+            Reference value for `connectivity`, or `None` if it is absent.
+        """
         return references.get(self.connectivity)

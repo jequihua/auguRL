@@ -1,0 +1,10 @@
+Feasible plans: 480
+(14, 24) supported at sites [2, 6, 7, 8, 10, 11]
+(18, 19) unsupported at sites [1, 2, 6, 8, 11]
+(22, 17) supported at sites [2, 5, 6, 7, 8, 11]
+(23, 10) unsupported at sites [2, 3, 5, 7, 8]
+(26, 8) supported at sites [0, 2, 5, 7, 8]
+(28, 3) supported at sites [0, 5, 6, 8]
+Weights: (22, 17)
+Aspiration: (18, 19)
+Floor: (14, 24)

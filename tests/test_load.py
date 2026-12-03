@@ -190,6 +190,12 @@ def test_loader_outside_cells_numeric_columns_and_half_coverage(tmp_path):
         empty.close()
 
 
+def test_loader_requires_recipe_without_a_producer(tmp_path):
+    with pytest.raises(ValueError) as error:
+        load_problem(tmp_path / "missing-case", 2)
+    assert str(error.value) == "recipe is required unless a producer is supplied"
+
+
 def test_loader_refuses_bad_crs_grid_and_budget_with_layer_names(tmp_path):
     case = tmp_path / "prepared"
     cases = []

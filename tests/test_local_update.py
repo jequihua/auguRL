@@ -92,7 +92,7 @@ def test_reach_selects_full_or_local_before_any_pair_sums(monkeypatch):
     habitat[0, [0, 10, 20]] = 1
     for distance, matrix, route, calculation in (
         (2, 20, "reference-local", "local"),
-        (10, 20, "reference", "full"),
+        (10, 20, "reference-local", "local"),
         (2, 1, "reference", "full"),
     ):
         landscape = connectivity_landscape(habitat, np.where(habitat, 1, matrix), 1)

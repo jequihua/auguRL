@@ -28,12 +28,32 @@ def as_id(value) -> int:
 
 @dataclass(frozen=True, eq=False)
 class Units:
-    """Without footprint arguments, every grid cell is one full-cell unit.
+    """Planning units with stable IDs, cell footprints and numeric attributes.
 
-    Supplied IDs keep their caller order. ``cells`` are flattened row-major
-    grid indices; ``starts`` has one offset per unit plus the final array
-    length. Numeric attribute columns follow the ID order. All arrays are
-    copied and made read-only; no per-unit footprint objects are retained.
+    By default each unit covers one whole cell in row-major order. To use
+    polygon footprints, supply `ids`, `cells`, `fractions` and `starts`.
+
+    Parameters
+    ----------
+    shape : tuple[int, int]
+        Number of rows and columns in the grid, each at least one.
+    ids : tuple[int, ...], optional
+        Unique nonnegative unit IDs in footprint and attribute order.
+        For cell units, the defaults are the zero-based flat cell indices.
+    cells : numpy.ndarray, optional
+        One-dimensional array of row-major cell indices grouped by unit.
+        Each cell occurs at most once within a unit's footprint.
+    fractions : numpy.ndarray, optional
+        Fraction of each listed cell covered by its unit, above zero and
+        at most one. Total coverage per cell may exceed one by at most
+        `1e-6` to allow for rounding at shared edges.
+    starts : numpy.ndarray, optional
+        Offsets into `cells` and `fractions`, starting at zero. Each pair
+        of successive offsets delimits one nonempty footprint. The final
+        offset equals the length of `cells`.
+    attributes : Mapping[str, numpy.ndarray], optional
+        Named numeric columns, each with one finite value per unit in ID
+        order. Defaults to an empty mapping.
     """
 
     shape: tuple[int, int]
@@ -118,24 +138,72 @@ class Units:
         object.__setattr__(self, "_indices", MappingProxyType({value: i for i, value in enumerate(ids)}))
 
     def index(self, unit_id: int) -> int:
+        """Find the position of a unit in the ID sequence.
+
+        Parameters
+        ----------
+        unit_id : int
+            ID of a unit on this grid.
+
+        Returns
+        -------
+        int
+            Zero-based position used by the attribute columns and footprint offsets.
+        """
         unit_id = as_id(unit_id)
         if unit_id not in self._indices:
             raise ValueError(f"unknown unit ID: {unit_id}")
         return self._indices[unit_id]
 
     def footprint(self, unit_id: int) -> tuple[np.ndarray, np.ndarray]:
+        """Return the cells and covered fractions of a unit.
+
+        Parameters
+        ----------
+        unit_id : int
+            ID of the unit whose footprint to read.
+
+        Returns
+        -------
+        tuple[numpy.ndarray, numpy.ndarray]
+            Flat row-major cell indices and their corresponding fractions.
+        """
         index = self.index(unit_id)
         assert self.starts is not None and self.cells is not None and self.fractions is not None
         start, end = self.starts[index : index + 2]
         return self.cells[start:end], self.fractions[start:end]
 
     def cell(self, unit_id: int) -> tuple[int, int]:
+        """Find the grid coordinates of a unit that covers one whole cell.
+
+        Parameters
+        ----------
+        unit_id : int
+            ID of a unit whose entire footprint is one full cell.
+
+        Returns
+        -------
+        tuple[int, int]
+            Zero-based row and column.
+        """
         cells, fractions = self.footprint(unit_id)
         if len(cells) != 1 or fractions[0] != 1:
             raise ValueError("unit does not have a single full-cell footprint")
         return divmod(int(cells[0]), self.shape[1])
 
     def coverage(self, unit_ids) -> np.ndarray:
+        """Sum the fractions covered by the given units on the grid.
+
+        Parameters
+        ----------
+        unit_ids : Iterable[int]
+            IDs to include. Each distinct unit counts once.
+
+        Returns
+        -------
+        numpy.ndarray
+            Fraction covered in each grid cell, capped at one.
+        """
         assert self.ids is not None
         assert self.starts is not None and self.cells is not None and self.fractions is not None
         selected = np.zeros(len(self.ids), dtype=bool)
@@ -148,6 +216,26 @@ class Units:
         return np.minimum(coverage, 1, out=coverage)
 
     def unit_id(self, row: int, column: int) -> int:
+        """Find the unit whose entire footprint is the given full cell.
+
+        Parameters
+        ----------
+        row : int
+            Zero-based row of the cell.
+        column : int
+            Zero-based column of the cell.
+
+        Returns
+        -------
+        int
+            ID of the single full-cell unit.
+
+        Raises
+        ------
+        ValueError
+            The coordinates lie outside the grid or the cell does not
+            identify one full-cell unit.
+        """
         row, column = as_id(row), as_id(column)
         if row >= self.shape[0] or column >= self.shape[1]:
             raise ValueError("cell is outside the units grid")

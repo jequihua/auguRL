@@ -79,13 +79,24 @@ def _versions(repo_dir: str | Path | None) -> dict:
 
 
 class RunLog:
-    """Record one run; every plan and iteration uses its configured run seed.
+    """A context manager that records one run in a new folder.
 
-    ``metrics.csv`` has one row per iteration, with the caller's named numerical
-    metrics in a JSON cell. ``plans.jsonl`` preserves the solver's returned
-    values; it does not rescore them. ``resources.json`` also marks failed runs,
-    without storing exception text or any source-machine paths. Supplying
-    ``repo_dir`` records that folder's Git commit in ``versions.txt``.
+    Enter the context once. It needs its own Python memory tracing session.
+    On exit the log records elapsed time, peak traced Python allocations
+    in bytes and whether the run failed.
+
+    Parameters
+    ----------
+    directory : str or Path
+        Parent folder for the new run folder, created if necessary.
+    config : RunConfig
+        Run name, seed and allowed methods. The log takes a validated
+        snapshot when constructed.
+    input_files : iterable of paths
+        Input files to copy into the run folder and hash for later checks.
+    repo_dir : str or Path or None
+        Optional Git working tree whose current commit is recorded when
+        available.
     """
 
     def __init__(
@@ -153,6 +164,18 @@ class RunLog:
             raise ValueError(f"method {method!r} is not in the run configuration")
 
     def write_iteration(self, method: str, iteration: int, metrics: Mapping[str, float]) -> None:
+        """Append an iteration's measurements to the run log.
+
+        Parameters
+        ----------
+        method : str
+            Method name listed in the run configuration.
+        iteration : int
+            Nonnegative iteration number.
+        metrics : mapping from str to float
+            Nonempty mapping of metric names to finite numerical values.
+            The row in `metrics.csv` also records the method and run seed.
+        """
         self._check_method(method)
         if isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 0:
             raise ValueError("iteration must be a nonnegative integer")
@@ -167,7 +190,19 @@ class RunLog:
             csv.writer(stream).writerow((method, self.config.seed, iteration, values))
 
     def write_plan(self, method: str, result: SolveResult, *, instance_id: str | int | None = None) -> None:
-        """Record a solver result, optionally identifying its problem instance."""
+        """Append a solver's measured plan and results to the run log.
+
+        Parameters
+        ----------
+        method : str
+            Method name listed in the run configuration.
+        result : SolveResult
+            Plan, measurements and solver costs to write to `plans.jsonl`.
+            The log records the supplied result without rescoring the plan.
+        instance_id : str or int or None
+            Optional identifier for the problem instance. Omit it when the
+            result needs no instance label.
+        """
         self._check_method(method)
         if instance_id is not None and (isinstance(instance_id, bool) or not isinstance(instance_id, (str, int))):
             raise ValueError("instance_id must be a string, integer or None")

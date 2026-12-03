@@ -15,6 +15,7 @@ from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
 from augurl.problem import Problem, Score
 
 _ScenarioID = TypeVar("_ScenarioID", bound=Hashable)
+_EpisodeInfo = dict[str, Hashable | Mapping[str, int] | None]
 
 
 def validate_scoring_settings(scoring, reward_scale):
@@ -33,56 +34,74 @@ def _unit_ids(problem: Problem) -> tuple[int, ...]:
 
 
 class AugurlEnv(gym.Env):
-    """Wrap one problem, a sequence, or an ID-to-problem mapping.
+    """A Gymnasium environment for choosing units and scoring a plan.
 
-    A single problem has ID 0; sequences use their integer positions as IDs.
-    ``reset(options={"problem_id": id})`` selects an explicit problem. Otherwise
-    Gymnasium's seeded generator samples uniformly from the supplied problems.
-    ``scenario_id`` is an alias for ``problem_id``. With ``scenario_factory``
-    and an ordered ``scenario_ids`` sequence (including a range), only the
-    first problem needed for spaces and then the active problem are built.
-    Generated problems must fit those spaces; use ``max_units`` for a varying
-    unit count. ``scenario_episodes`` counts completed episodes, not resets.
+    Raster observations contain the landscape's encoded layers in declaration
+    order and a channel for cells with an available choice. The global vector
+    holds balances in account-name order (zero for missing accounts), steps
+    left and the last scored objective. Steps left is bounded by available
+    choices, the remaining `selections` balance and any action limit.
 
-    ``actions`` orders intervention names alphabetically, then row-major unit
-    IDs. Missing interventions in a member of the family are simply unavailable.
-    ``raster`` has the landscape's encoded observation layers in declaration
-    order, followed by availability of any action at each cell. Raster episodes
-    share the same ordered layer names. ``global`` contains balances
-    in ``account_names`` order (zero for absent accounts), steps left, and the
-    last scored objective. Steps left is the number of currently available choices,
-    bounded by the remaining selection budget and the core's action horizon
-    when one is set. The current core charges one selection per restoration.
+    In raster mode, each unit with an available choice must cover exactly
+    one whole cell so `Units.cell` can locate it. The returned
+    `unit_valid_mask` contains a one for every grid cell. Its declared
+    length is the first problem's unit count. If that count is smaller than
+    the number of grid cells, the returned mask is longer than the declared space.
 
-    Raster and global values retain float64 precision; the two masks use
-    float32. Every cell is a real unit, including ineligible or selected cells,
-    so ``unit_valid_mask`` contains ones. The environment owns closing the
-    supplied problems' evaluators when ``close`` is called.
+    With unit features, rows follow the active problem's unit order and
+    end with zero padding. Here `unit_valid_mask` marks real rows with
+    ones and padding with zeros. In both modes, `action_mask` marks the
+    entries of `actions` that are feasible in the active problem. In raster
+    mode, a later fixed problem can have unit IDs outside that catalogue.
+    Their cells appear in the raster availability channel when feasible,
+    but the policy has no action index for them. Features use 64-bit floats
+    and masks use 32-bit floats.
 
-    With ``feature_function(problem, score) -> (rows, global_features)``, the
-    raster is replaced by ``units``: one float64 feature row per unit, in the
-    problem's ID order, then zero rows up to ``max_units``. The default maximum
-    is the largest member of the family. The callback sees no padding setting.
-    Its widths must agree across problems and steps; values must be finite.
-    This path supports different grids and unit counts, with one common
-    intervention. ``actions`` follows the active episode's real units; padded
-    action indices are unavailable. Both masks have length ``max_units``.
+    Parameters
+    ----------
+    problems : Problem, sequence, mapping or None
+        Fixed problems for episodes. A single problem has ID zero, a
+        sequence uses its positions as IDs and a mapping supplies its own
+        IDs. For raster observations, problems must share the grid shape
+        and ordered observation layers. Give each problem the same unit IDs
+        to expose all its feasible choices in the raster action mask.
+        Omit when using a scenario factory.
+    feature_function : callable or None
+        `feature_function(problem, score)` returns finite unit rows and a
+        global vector of consistent widths. This mode supports varying
+        grid shapes and unit counts with one common intervention. Omit for
+        raster observations.
+    max_units : int or None
+        Number of action slots when using unit features, including padding.
+        Defaults to the largest supplied unit count (the first problem's
+        count with a factory). Must cover every problem used.
+    scenario_ids : sequence or None
+        Nonempty ordered IDs for the scenario factory. A range is sufficient.
+    scenario_factory : callable or None
+        Build a problem for a given ID. The first ID establishes the spaces.
+        On switching IDs, the environment closes the previous problem once
+        the replacement is ready.
+    scoring : str
+        `"every_step"` scores each choice. With `"end_only"`, a step
+        scores the plan only when `Problem.is_complete` is true. While
+        the problem still has a choice, the step updates the plan and
+        state, keeps the last signals and objective, and earns zero.
+    reward_scale : str
+        `"static"` uses the problem's fixed reward scale.
+        `"initial_objective"` uses its positive empty-plan objective.
 
-    ``scoring="every_step"`` scores each choice by default. With ``"end_only"``,
-    unfinished steps earn zero without evaluating; the last step forces one
-    full evaluation and earns the whole episode gain. ``reset(options={"scoring":
-    "end_only"})`` overrides the constructor setting for that episode only.
-    In either mode, ``score.plan`` and ``score.state`` (also passed to a feature
-    function) always describe the current plan. ``score.indicators`` and
-    ``score.objective`` describe the last scored plan, which remains the empty
-    plan until the final step in end-only mode.
-    ``episode_score_requests`` counts all scoring requests since the last reset,
-    including requests that raised an error.
-
-    ``reward_scale="static"`` keeps the problem's fixed scale by default.
-    ``"initial_objective"`` instead divides gains by the empty-plan objective,
-    fixed before the episode. This option requires a positive empty-plan
-    objective for every supplied or generated landscape.
+    Attributes
+    ----------
+    actions : tuple
+        Indexed choices as pairs of intervention name and unit ID. Raster
+        choices pair the sorted intervention names across the supplied
+        problems with the first problem's unit IDs, in their given order.
+        With unit features, each reset sets the choices from the active
+        problem's real units. Padding has no entry here.
+    episode_score_requests : int
+        Scoring requests since reset, including those that raised an error.
+    scenario_episodes : Counter
+        Number of completed episodes for each problem ID.
     """
 
     metadata = {"render_modes": []}
@@ -192,6 +211,7 @@ class AugurlEnv(gym.Env):
 
     @property
     def plan(self) -> Plan:
+        """The current episode's plan, available after reset."""
         if self.score is None:
             raise RuntimeError("reset must start an episode before accessing its plan")
         return self.score.plan
@@ -268,9 +288,25 @@ class AugurlEnv(gym.Env):
             "unit_valid_mask": np.ones(self.shape[0] * self.shape[1], dtype=np.float32),
         }
 
-    def reset(
-        self, *, seed=None, options: dict[str, Any] | None = None
-    ) -> tuple[dict[str, np.ndarray], dict[str, Hashable | None]]:
+    def reset(self, *, seed=None, options: dict[str, Any] | None = None) -> tuple[dict[str, np.ndarray], _EpisodeInfo]:
+        """Start an episode from the empty plan of a selected problem.
+
+        Parameters
+        ----------
+        seed : int or None
+            Seed for Gymnasium's generator, which selects an ID uniformly
+            when the options do not specify one.
+        options : dict or None
+            `problem_id` or its alias `scenario_id` selects an ID. If both
+            appear, they must agree. `scoring` overrides the scoring mode for
+            this episode.
+
+        Returns
+        -------
+        tuple of dict and dict
+            Initial observation with at least one unmasked action, and an
+            information mapping containing `problem_id`.
+        """
         super().reset(seed=seed)
         options = options or {}
         scoring = options.get("scoring", self.scoring)
@@ -337,7 +373,25 @@ class AugurlEnv(gym.Env):
             return self.problem.score(plan, use_cache=False)
         return self.problem.score(plan, previous=self.score)
 
-    def step(self, action) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Hashable | None]]:
+    def step(self, action) -> tuple[dict[str, np.ndarray], float, bool, bool, _EpisodeInfo]:
+        """Apply an available choice and advance the current episode.
+
+        Parameters
+        ----------
+        action : int
+            Index into `actions` with a set entry in the current action mask.
+
+        Returns
+        -------
+        tuple
+            The next observation, scaled reward, termination flag, truncation
+            flag and information mapping with `problem_id`. The episode
+            terminates when the new action mask has no set entry. Truncation
+            is always false. If a fixed raster problem still has feasible
+            choices outside the catalogue, the episode can end with an
+            incomplete plan. In `"end_only"` mode that step earns zero and
+            leaves the plan unscored.
+        """
         if self.problem is None or self.score is None:
             raise RuntimeError("reset must start an episode before step")
         if isinstance(action, (bool, np.bool_)) or not self.action_space.contains(action):
@@ -365,5 +419,6 @@ class AugurlEnv(gym.Env):
         return observation, earned, terminated, False, {"problem_id": self.problem_id}
 
     def close(self):
+        """Close the scorers of all problems currently held by the environment."""
         for problem in {id(p): p for p in self.problems.values()}.values():
             problem.close()

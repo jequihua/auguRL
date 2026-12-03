@@ -1,10 +1,10 @@
 """Per-iteration records for PPO training on a case folder."""
 
 import math
+from collections import Counter
 
+import numpy as np
 import ray.exceptions
-
-from augurl.io.config import MAX_ENV_RUNNERS
 
 from .callbacks import DropFailedEpisodes, record_drop_share
 
@@ -12,11 +12,26 @@ _COUNTER_NAME = "augurl-case-episode-counts"
 _COUNTER_START_TIMEOUT_S = 300
 
 
-def launch_seed(seed, launch):
-    """Preserve the first seed and reserve room for all worker-index offsets."""
+def launch_seed(seed, launch, spacing):
+    """Preserve the first seed and reserve room for all worker-index offsets.
+
+    Parameters
+    ----------
+    seed : int
+        Unsigned 32-bit run seed.
+    launch : int
+        Launch number, starting at one.
+    spacing : int
+        Space between launch seeds, including room for the main process.
+
+    Returns
+    -------
+    int
+        Seed for this launch.
+    """
     if launch == 1:
         return seed
-    return (seed + (launch - 1) * (MAX_ENV_RUNNERS + 1)) % (2**32 - MAX_ENV_RUNNERS)
+    return (seed + (launch - 1) * spacing) % (2**32 - (spacing - 1))
 
 
 def configure_case_callbacks(config, last_record=None):
@@ -77,9 +92,13 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
     def on_sample_end(self, *, env_runner, samples, metrics_logger, **kwargs):
         steps = sum(len(episode) for episode in samples)
         scores = scores_empty_plan = 0
+        score_routes = Counter()
+        scoring_seconds = 0.0
         for episode in samples:
             info = episode.get_infos(-1)
             scores += info.get("scores", 0)
+            score_routes.update(info.get("score_routes", {}))
+            scoring_seconds += info.get("scoring_seconds", 0.0)
             scores_empty_plan += info.get("scores_empty_plan", 0)
         completed = len(samples)
         super().on_sample_end(env_runner=env_runner, samples=samples, **kwargs)
@@ -87,10 +106,14 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
         if not all(math.isfinite(value) for value in returns):
             raise ValueError("nonfinite return in a successfully scored episode")
 
+        # RLlib joins checkpoint path segments with "--". Escape literal percent signs before that separator.
+        route_keys = {route.replace("%", "%25").replace("--", "%2D%2D"): count for route, count in score_routes.items()}
         metrics_logger.log_dict(
             {
                 "steps": steps,
                 "scores": scores,
+                "score_routes": route_keys,
+                "scoring_seconds": scoring_seconds,
                 "scores_empty_plan": scores_empty_plan,
                 "count": len(returns),
                 "sum": sum(returns),
@@ -128,11 +151,18 @@ def iteration_record(result, iteration, seconds):
     count = int(returns["count"])
     if count == 0:
         raise ValueError("iteration produced no successfully scored episodes")
+    scores_by_route = {
+        route.replace("%2D%2D", "--").replace("%25", "%"): int(value)
+        for route, value in returns.get("score_routes", {}).items()
+        if isinstance(value, (int, float, np.integer, np.floating)) and value > 0
+    }
     return {
         "iteration": iteration,
         "seconds": seconds,
         "steps_sampled_iteration": int(returns["steps"]),
         "scores": int(returns.get("scores", 0)),
+        "scores_by_route": scores_by_route,
+        "scoring_seconds": float(returns.get("scoring_seconds", 0.0)) if scores_by_route else 0.0,
         "scores_empty_plan": int(returns.get("scores_empty_plan", 0)),
         "returned_episodes": count,
         "episode_return_min": float(returns["min"]),

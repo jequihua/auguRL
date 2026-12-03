@@ -1,0 +1,52 @@
+{
+  "figure": "greedy-steps",
+  "source": "package",
+  "labels": [
+    "0",
+    "50",
+    "100",
+    "150",
+    "51.3",
+    "1",
+    "50.0",
+    "2",
+    "3",
+    "83.8",
+    "135.1",
+    "133.8"
+  ],
+  "step_1": [
+    {
+      "id": 0,
+      "gain_percent": 51.3
+    },
+    {
+      "id": 1,
+      "gain_percent": 50.0
+    },
+    {
+      "id": 2,
+      "gain_percent": 50.0
+    },
+    {
+      "id": 3,
+      "gain_percent": 83.8
+    }
+  ],
+  "first": 3,
+  "step_2": [
+    {
+      "id": 0,
+      "gain_percent": 135.1
+    },
+    {
+      "id": 1,
+      "gain_percent": 133.8
+    },
+    {
+      "id": 2,
+      "gain_percent": 133.8
+    }
+  ],
+  "second": 0
+}

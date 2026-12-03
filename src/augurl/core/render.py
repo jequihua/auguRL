@@ -18,6 +18,26 @@ from .units import Units
 
 @dataclass(frozen=True, eq=False)
 class RenderedState:
+    """The layers, account balances and protection that result from a plan.
+
+    Attributes
+    ----------
+    shape : tuple[int, int]
+        Number of grid rows and columns.
+    layers : Mapping[str, numpy.ndarray]
+        Read-only rasters after applying all choices, keyed by layer name.
+    balances : Mapping[str, int | float]
+        Amount left in each account, in that account's units.
+    cell_size : float
+        Side length of one square cell in grid distance units, such as metres.
+    designation_coverage : numpy.ndarray
+        Fraction of each cell covered by protected units, between zero and one.
+    protected_cells : numpy.ndarray
+        Boolean grid marking cells whose coverage meets the protection threshold.
+    protected_units : frozenset[int]
+        IDs of units under protection, even if their cells fall below the threshold.
+    """
+
     shape: tuple[int, int]
     layers: Mapping[str, np.ndarray]
     balances: Mapping[str, int | float]
@@ -32,6 +52,7 @@ class RenderedState:
 
     @property
     def domain_area(self) -> float:
+        """Area of the whole grid in squared grid distance units."""
         return math.prod(self.shape) * self.cell_size * self.cell_size
 
 
@@ -102,9 +123,35 @@ def render(
     *,
     protection_coverage_threshold: float = 0.30,
 ) -> RenderedState:
-    """Validate and replay a plan on copies; no order-dependent history is used.
+    """Apply a plan to copies of the landscape layers and account balances.
 
-    Protection is reported as raw coverage, the thresholded cell mask, and selected unit IDs.
+    Apply choices in sorted order. Each unit must be eligible, its intervention's
+    `changes` method must accept it on the original layers, and the remaining
+    balances must cover its charges. Protection records the unit ID even when
+    its footprint falls below the cell protection threshold.
+
+    Parameters
+    ----------
+    landscape : Landscape
+        Grid and original layers on which to apply the plan.
+    units : Units
+        Unit IDs, footprints and attributes on the same grid.
+    interventions : Mapping[str, Intervention]
+        Allowed interventions keyed by their registered names.
+    budget : Budget
+        Initial limits in each account's units.
+    plan : Plan
+        Choices to validate and apply.
+    protection_coverage_threshold : float, optional
+        Minimum fraction of a cell covered by protected units for the
+        cell to count as protected. Must be above zero and at most one.
+        Defaults to 0.30.
+
+    Returns
+    -------
+    RenderedState
+        Layers and remaining balances, with the protected unit IDs,
+        fractions covered and mask of cells that meet the threshold.
     """
     return _render(landscape, units, interventions, budget, plan, protection_coverage_threshold)[0]
 
@@ -118,7 +165,32 @@ def action_mask(
     *,
     protection_coverage_threshold: float = 0.30,
 ) -> dict[Action, bool]:
-    """Availability by intervention name, then caller unit order."""
+    """Check which choices can be added to a plan.
+
+    Parameters
+    ----------
+    landscape : Landscape
+        Grid whose original layers are passed to the intervention's `changes` method.
+    units : Units
+        Unit IDs, footprints and attributes on the same grid.
+    interventions : Mapping[str, Intervention]
+        Allowed interventions keyed by their registered names.
+    budget : Budget
+        Initial limits from which the plan's charges are deducted.
+    plan : Plan
+        Choices already made.
+    protection_coverage_threshold : float, optional
+        Minimum protected fraction for a cell when rendering the plan,
+        above zero and at most one. Defaults to 0.30.
+
+    Returns
+    -------
+    dict[tuple[str, int], bool]
+        One entry per intervention and unit, sorted by intervention name
+        then in the supplied unit order. A choice is available if it is new,
+        eligible, affordable and accepted by the intervention's `changes` method.
+        For protection, that method accepts the unit regardless of cell coverage.
+    """
     _, balances = _render(landscape, units, interventions, budget, plan, protection_coverage_threshold)
     assert units.ids is not None
     mask = dict.fromkeys(product(sorted(interventions), units.ids), False)
@@ -139,7 +211,38 @@ def apply_action(
     *,
     protection_coverage_threshold: float = 0.30,
 ) -> Plan:
-    """Add an available choice, or raise without changing the original plan."""
+    """Add an eligible, affordable choice to a plan.
+
+    Parameters
+    ----------
+    landscape : Landscape
+        Grid whose original layers are passed to the intervention's `changes` method.
+    units : Units
+        Unit IDs, footprints and attributes on the same grid.
+    interventions : Mapping[str, Intervention]
+        Allowed interventions keyed by their registered names.
+    budget : Budget
+        Initial account limits used to check the total charges.
+    plan : Plan
+        Choices already made.
+    action : tuple[str, int]
+        Intervention name and unit ID to add.
+    protection_coverage_threshold : float, optional
+        Minimum protected fraction for a cell when rendering the plan,
+        above zero and at most one. Defaults to 0.30.
+
+    Returns
+    -------
+    Plan
+        A new plan containing the original choices and the added choice.
+
+    Raises
+    ------
+    ValueError
+        The choice is unknown, already present, or ineligible for the unit.
+        The intervention's `changes` method rejects it on the original layers,
+        or the remaining balances do not cover its charges.
+    """
     (action,) = Plan((action,)).choices
     _, balances = _render(landscape, units, interventions, budget, plan, protection_coverage_threshold)
     if not _available(action, units, interventions, landscape.layers, balances, plan.choices):

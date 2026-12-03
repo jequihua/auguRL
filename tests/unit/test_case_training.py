@@ -12,8 +12,9 @@ from training_child import report_ray_starts, run_training_child
 from augurl.io.runlog import write_json
 from augurl.io.synthetic import write_synthetic_case
 from augurl.rl.case_settings import CaseTrainingSettings
-from augurl.rl.case_training import run_iterations, train_case
-from augurl.rl.train import ppo_session
+from augurl.rl.case_training import train_case
+from augurl.rl.run_training import run_iterations
+from augurl.rl.train import ppo_session, ray_runtime_directory
 
 
 @pytest.mark.parametrize(
@@ -33,9 +34,9 @@ def test_time_rule_keeps_only_eligible_iterations(tmp_path, clock, started, publ
         "launches": [{"launch": 1, "elapsed_hours": 0, "status": "training", "lost_iteration": None}],
     }
     with (
-        patch("augurl.rl.case_training.monotonic", side_effect=clock),
+        patch("augurl.rl.run_training.monotonic", side_effect=clock),
         patch(
-            "augurl.rl.case_training.iteration_record",
+            "augurl.rl.run_training.iteration_record",
             return_value={"steps": 8},
         ),
     ):
@@ -81,17 +82,19 @@ def test_periodic_policy_scoring_time_counts_towards_admission(tmp_path, monkeyp
         now += 30
         return {"polygons": [2, 1], "objective": 0.75, "PC": 0.75}, False
 
-    monkeypatch.setattr("augurl.rl.case_training.monotonic", lambda: now)
-    monkeypatch.setattr("augurl.rl.case_training.write_json", write_record)
-    monkeypatch.setattr("augurl.rl.case_training.preferred_plan_scorer", lambda settings: nullcontext(score_preferred))
+    monkeypatch.setattr("augurl.rl.run_training.monotonic", lambda: now)
+    monkeypatch.setattr("augurl.rl.run_training.write_json", write_record)
     monkeypatch.setattr(
-        "augurl.rl.case_training.iteration_record", lambda result, iteration, seconds: {"seconds": seconds}
+        "augurl.rl.run_training.iteration_record", lambda result, iteration, seconds: {"seconds": seconds}
     )
     algo = Mock()
     algo.train.side_effect = train
     algo.get_module.return_value.save_to_path.side_effect = save_policy
 
-    assert run_iterations(algo, settings, 0, summary) == "deadline_admission_reserve"
+    assert (
+        run_iterations(algo, settings, 0, summary, lambda settings: nullcontext(score_preferred))
+        == "deadline_admission_reserve"
+    )
     assert algo.train.call_count == 2
     assert summary["iterations"] == 2
     first = json.loads((folder / "iterations/0001.json").read_bytes())
@@ -103,6 +106,30 @@ def test_periodic_policy_scoring_time_counts_towards_admission(tmp_path, monkeyp
     assert second["preferred_plan"] == {"polygons": [2, 1], "objective": 0.75, "PC": 0.75}
     assert summary["longest_iteration_seconds"] == 34
     assert summary["best"] == {"iteration": 2, "objective": 0.75, "checkpoint": second["checkpoint"]}
+
+
+@pytest.mark.parametrize("length", [109, 108])
+def test_windows_ray_temporary_folder_length(tmp_path, length):
+    parent = "a" * length
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    with (
+        patch("augurl.rl.train.sys.platform", "win32"),
+        patch("augurl.rl.train.tempfile.gettempdir", return_value=parent),
+        patch("augurl.rl.train.tempfile.mkdtemp", return_value=str(runtime)) as allocate,
+    ):
+        if length == 109:
+            with pytest.raises(RuntimeError) as error, ray_runtime_directory():
+                pass
+            assert (
+                str(error.value)
+                == f"temporary folder too long for Ray on Windows (109 characters, at most 108): {parent}"
+            )
+            allocate.assert_not_called()
+        else:
+            with ray_runtime_directory() as directory:
+                assert directory == str(runtime)
+            allocate.assert_called_once_with(prefix="ar-", dir=parent)
 
 
 def test_linux_ray_socket_root_is_independent_of_long_run_folder(tmp_path):
@@ -128,19 +155,21 @@ def test_linux_ray_socket_root_is_independent_of_long_run_folder(tmp_path):
     allocate.assert_called_once_with(prefix="ar-", dir="/tmp")
 
 
-def test_failed_training_names_retained_ray_logs(tmp_path):
+def test_failed_training_names_retained_ray_logs(tmp_path, tmp_path_factory):
     case = tmp_path / "case"
     write_synthetic_case(case, size=5, seed=42)
     settings = CaseTrainingSettings(
         case_folder=case, run_folder=tmp_path / "run", budget=2, distance=6, iterations=2, hours=1
     )
-    runtime = tmp_path / "ar-12345678"
+    parent = tmp_path_factory.mktemp("t")
+    runtime = parent / "ar-12345678"
     runtime.mkdir()
 
     def start_ray(**kwargs):
         (Path(kwargs["_temp_dir"]) / "worker.log").write_text("diagnostic")
 
     with (
+        patch("augurl.rl.train.tempfile.gettempdir", return_value=str(parent)),
         patch("augurl.rl.train.tempfile.mkdtemp", return_value=str(runtime)),
         patch("augurl.rl.train.ray") as ray,
         patch("augurl.rl.train.ppo_storage"),
@@ -246,7 +275,7 @@ if __name__ == "__main__":
         singleton_scores.append(sum(len(call.args[1].choices) == 1 for call in score.call_args_list))
         return prepared
 
-    def inspect_restored_weights(algo, settings, started, summary):
+    def inspect_restored_weights(algo, settings, started, summary, policy_scorer):
         if summary["iterations"]:
             checkpoint = settings.run_folder / summary["checkpoint"]
             saved = RLModule.from_checkpoint(checkpoint.as_posix()).state_dict()
@@ -255,13 +284,13 @@ if __name__ == "__main__":
             for key, tensor in saved.items():
                 assert torch.equal(tensor, restored[key]), key
             restored_iterations.append(summary["iterations"])
-        return run_iterations(algo, settings, started, summary)
+        return run_iterations(algo, settings, started, summary, policy_scorer)
 
     with (
         report_ray_starts(),
         patch("augurl.rl.selftest.TemporaryDirectory", inspected_folder),
         patch("augurl.rl.case_training.prepare_case", count_gain_scores),
-        patch("augurl.rl.case_training.run_iterations", inspect_restored_weights),
+        patch("augurl.rl.run_training.run_iterations", inspect_restored_weights),
     ):
         run_self_test(use_graphab=False)
     assert restored_iterations == [1]

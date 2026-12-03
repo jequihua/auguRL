@@ -78,11 +78,25 @@ class _BlockIndicators(Indicators):
 
 @dataclass(frozen=True, init=False)
 class ReferenceEvaluator:
-    """Pixel or block scoring from a recipe, also accepting the original kernel constructor.
+    """An in-process connectivity scorer for pixel and block patches.
 
-    Saving paths and internal travel do not change single-cell patch scores,
-    and either patch neighbourhood leaves them unchanged. The nodata code is a
-    file encoding; array barriers already arrive as NaN resistance.
+    Parameters
+    ----------
+    recipe : ConnectivityRecipe or Kernel, optional
+        Recipe with complete links, eight-neighbour movement and no link cost
+        limit or graph threshold. A kernel alone selects pixel patches. Supply
+        this argument or `kernel`.
+    min_probability : float, optional
+        Probability cutoff when supplying a kernel. It defaults to zero.
+        When supplying a recipe, set the cutoff in the recipe itself.
+    kernel : Kernel, optional
+        Alternative keyword for supplying the kernel in place of `recipe`.
+
+    Attributes
+    ----------
+    recipe : ConnectivityRecipe
+        Validated scoring recipe, including the cutoff. Block patches use
+        eight-neighbour adjacency with no saved paths or internal path costs.
     """
 
     recipe: ConnectivityRecipe
@@ -113,20 +127,43 @@ class ReferenceEvaluator:
 
     @property
     def kernel(self) -> Kernel:
+        """The exponential dispersal kernel derived from the recipe."""
         return Kernel(self.recipe.kernel_distance, self.recipe.kernel_probability)
 
     @property
     def min_probability(self) -> float:
+        """The smallest dispersal probability retained in the score."""
         return self.recipe.min_probability
 
     def prepare(self, problem) -> None:
-        """No tool or precomputation is needed for this in-process evaluator."""
+        """Accept the problem without allocating any scoring resources.
+
+        Parameters
+        ----------
+        problem : Problem
+            Problem that will supply the rendered states for scoring.
+        """
 
     @property
     def settings(self) -> RecipeSettings:
+        """The recipe as a mapping of settings for identifying reusable scores."""
         return self.recipe.to_mapping()
 
     def evaluate(self, state: RenderedState) -> Indicators:
+        """Measure connectivity on one rendered landscape.
+
+        Parameters
+        ----------
+        state : RenderedState
+            Landscape supplying habitat, resistance and cell size. A capacity
+            layer supplies amounts per cell when present. Otherwise each habitat
+            cell contributes its area.
+
+        Returns
+        -------
+        Indicators
+            PC, EC and the numerator N, with the recipe and cutoff error bounds.
+        """
         capacity = cell_capacity(state)
         if self.recipe.block_size is not None and self.min_probability:
             started = perf_counter()
@@ -163,10 +200,23 @@ class ReferenceEvaluator:
         )
 
     def evaluate_addition(self, before: RenderedState, previous: Indicators, after: RenderedState) -> Indicators:
-        """Choose full or local work from the cost reach and the number of affected sources.
+        """Score an updated state using its predecessor's reading when possible.
 
-        A block reading keeps source contributions for stable replacements. A caller supplying a
-        scalar-only copy needs one fresh measurement to recover this information.
+        Parameters
+        ----------
+        before : RenderedState
+            State measured to obtain `previous`.
+        previous : Indicators
+            Reading for `before` under this scorer's recipe. For block patches
+            a reading without the stored per-source contributions requires a full score.
+        after : RenderedState
+            Updated state on the same grid with the same cell size.
+
+        Returns
+        -------
+        Indicators
+            Connectivity signals for `after`, from either a full calculation
+            or a local update under the same recipe.
         """
         started = perf_counter()
         validate_indicators(previous, self.provides)
@@ -208,7 +258,7 @@ class ReferenceEvaluator:
             numerator = float(terms.sum())
         else:
             change = self._pixel_change(cap_b, res_b, cap_a, res_a, reach)
-            if change is None:
+            if change is None or change < 0:
                 return self.evaluate(after)
             numerator = previous.values["N"] + change
         return self._indicators(
@@ -224,12 +274,12 @@ class ReferenceEvaluator:
         """Use the pixel window when cheaper than a full score."""
         if not (cap_a > 0).any():
             return None
-        cells = reach_in_cells(reach, res_b, res_a)
-        if cells >= max(cap_a.shape):
+        if math.isinf(reach):
             return None
         changed = changed_cells(cap_b, res_b, cap_a, res_a)
         if not changed.any():
             return 0.0
+        cells = reach_in_cells(reach, res_b, res_a)
         window = change_window(changed, res_b, res_a, reach, cells)
         win, near = window
         local_sources = np.count_nonzero(near & (cap_b[win] > 0)) + np.count_nonzero(near & (cap_a[win] > 0))
@@ -240,21 +290,27 @@ class ReferenceEvaluator:
         )
 
     def affected_actions(self, problem, chosen, remaining):
-        """Conservatively locate gains that a choice can change, within twice reach.
+        """Identify choices whose marginal gain may change after one selection.
 
-        A changed cutoff pair has an endpoint within reach of changed cells.
-        Two choices can interact only if these neighbourhoods overlap, so their
-        changed cells must be within twice reach. Distances use the cellwise
-        minimum of original and every eligible restoration resistance, including
-        opened barriers. For blocks all restorable habitat is present at once,
-        making inner steps free wherever they could become free in any plan.
-        This remains conservative when stepping stones shorten paths, or when
-        restoring an originally cheaper cell raises its resistance. Without a
-        cutoff, with a minimum patch area, or for nonlinear objectives such as EC, every gain is refreshed.
-        Float rounding of account balances, or cancellation between objective
-        terms, can change distant computed gains; account or multi-term objectives
-        therefore refresh every gain to preserve greedy's comparisons.
-        The objective supplies the terms of its exact weighted sum, if any.
+        Parameters
+        ----------
+        problem : Problem
+            Problem whose objective, interventions and landscape determine which
+            gains can be reused. A local search requires a positive cutoff, one
+            linear term in PC or N, no minimum patch area and built-in effects.
+        chosen : tuple[str, int]
+            Intervention name and unit ID of the choice just made.
+        remaining : Iterable[tuple[str, int]]
+            Choices whose gains the caller may need to measure again.
+
+        Returns
+        -------
+        tuple
+            Choices to remeasure in their input order. Under the local rule,
+            restoring a cell can affect restoration gains within twice the
+            cutoff reach on a grid of least possible resistances. Restorable
+            habitat is included when calculating free travel within block
+            patches. Outside the local rule, every remaining choice is returned.
         """
         terms = problem.objective.linear_terms
         if (
@@ -327,4 +383,4 @@ class ReferenceEvaluator:
         )
 
     def close(self) -> None:
-        """No resources are retained between evaluations."""
+        """Finish using the scorer, which holds no external resources."""

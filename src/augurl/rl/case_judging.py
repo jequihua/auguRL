@@ -18,7 +18,7 @@ from augurl.io.plan import PLAN_SUFFIXES, write_plan
 from augurl.io.runlog import write_json
 
 from .case_features import case_problem_factory, load_case_features
-from .case_settings import CaseTrainingSettings, case_graphab_tools, case_study_recipe
+from .case_settings import CaseTrainingSettings, apply_graphab_options, case_graphab_tools, case_study_recipe
 from .env import AugurlEnv
 
 
@@ -114,7 +114,7 @@ def _published_checkpoint(folder, checkpoint):
     if checkpoint is None:
         checkpoint = summary["checkpoint"]
     if not checkpoint:
-        raise ValueError("the run has no published policy checkpoint")
+        raise ValueError("the run has no saved policy checkpoint")
     path = (folder / checkpoint).resolve()
     if path.parent != folder / "checkpoints" or not path.is_dir():
         raise ValueError("checkpoint must be an existing policy directory inside this run's checkpoints")
@@ -125,7 +125,7 @@ def _published_checkpoint(folder, checkpoint):
     # Pre-continuation runs always published the ordinary iteration name.
     published = row.get("checkpoint", f"checkpoints/iteration_{number:04d}")
     if row["iteration"] != number or path.relative_to(folder).as_posix() != published:
-        raise ValueError("checkpoint differs from the policy published for that iteration")
+        raise ValueError("checkpoint differs from the policy saved for that iteration")
     return path
 
 
@@ -176,28 +176,69 @@ def judge_case(
     require_graphab=None,
     use_graphab=True,
 ):
-    """Judge one run's policy and write results.json and its text table in the run folder.
+    """Judge a saved policy checkpoint on its training case.
 
-    In results.json, table_file names the judgment's table and plan_file names
-    its preferred polygons as a shapefile in choice order. Earlier judgments'
-    tables and shapefiles remain readable when another judgment completes.
+    Alongside the preferred plan, judging scores plans drawn from the
+    policy and plans drawn uniformly from available choices. Each series
+    starts at the run seed. The training scorer uses the run's settings
+    with any overrides supplied by `graphab_jar` and `java`.
+    A separate Graphab comparison uses its own recipe when enabled and
+    available.
 
-    The checkpoint defaults to the last published one. Pass "best" to judge the
-    highest-scoring preferred policy recorded by training. Explicit checkpoint paths
-    are relative to the run folder or absolute and must name the policy published
-    for a completed iteration. Draws and random plans use consecutive seeds starting at the run
-    seed. Both counts can be zero. Explicit Graphab paths override the run's
-    paths for the judging comparison. The training producer uses the run's settings.
-    A zero empty-plan PC makes the percentage gain undefined (JSON null).
-    Plan seconds include plan construction and both final evaluations.
+    Parameters
+    ----------
+    run_folder : str or Path
+        Run folder with the case settings and a saved policy.
+    checkpoint : str or Path or None
+        Saved policy directory for a completed iteration, absolute
+        or relative to the run folder. Omit for the last checkpoint or
+        pass `"best"` for the highest recorded preferred-plan objective.
+    draws : int
+        Number of seeded plans drawn from the policy, zero or more.
+    random_plans : int
+        Number of seeded random plans for comparison, zero or more.
+    graphab_jar : str or Path or None
+        Graphab JAR for the comparison and for a Graphab training scorer.
+        A relative path starts at the working directory.
+    java : str or None
+        Java command or executable for the comparison and for a Graphab
+        training scorer. A relative path starts at the working directory.
+    require_graphab : bool or None
+        Require the Graphab comparison. Omit to use the run's setting.
+    use_graphab : bool
+        Attempt the Graphab comparison when the tools are available.
+
+    Returns
+    -------
+    dict
+        Results saved in `results.json`. Each scorer reports gain
+        against its own empty-plan PC, or `None` if that PC is zero.
+        Times per plan include construction and all final evaluations, in
+        seconds. `table_file` names the printed table and `plan_file` the
+        preferred plan's polygons in choice order. Earlier judgments'
+        tables and shapefiles remain in the run folder.
+
+    Raises
+    ------
+    ValueError
+        A count is not a nonnegative integer, the checkpoint is not a
+        saved policy of this run, or a required comparison is disabled
+        or missing its JAR or Java executable. A Graphab training scorer
+        also requires its JAR file and a Java command.
+    FileNotFoundError
+        The run folder lacks `settings.json`, `summary.json`, the selected
+        iteration's record or `first_gains.json`.
     """
     for name, value in (("draws", draws), ("random_plans", random_plans)):
         if type(value) is not int or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
     folder = Path(run_folder).resolve()
-    settings = CaseTrainingSettings.model_validate(json.loads((folder / "settings.json").read_bytes()))
+    values = json.loads((folder / "settings.json").read_bytes())
+    if isinstance(values, dict):
+        apply_graphab_options(values, graphab_jar, java)
+    settings = CaseTrainingSettings.model_validate(values)
     path = _published_checkpoint(folder, checkpoint)
-    jar, command = case_graphab_tools(settings, graphab_jar, java)
+    jar, command = case_graphab_tools(settings)
     jar_found = jar is not None
     java_found = command is not None
     available = jar_found and java_found

@@ -1,0 +1,83 @@
+{
+  "figure": "judged-table",
+  "source": "recorded",
+  "labels": [
+    "100",
+    "110",
+    "120",
+    "130",
+    "140"
+  ],
+  "rows": [
+    {
+      "kind": "preferred",
+      "seed": null,
+      "gain_percent": 101.3
+    },
+    {
+      "kind": "draw",
+      "seed": 42,
+      "gain_percent": 133.8
+    },
+    {
+      "kind": "draw",
+      "seed": 43,
+      "gain_percent": 101.3
+    },
+    {
+      "kind": "draw",
+      "seed": 44,
+      "gain_percent": 101.3
+    },
+    {
+      "kind": "draw",
+      "seed": 45,
+      "gain_percent": 100.0
+    },
+    {
+      "kind": "draw",
+      "seed": 46,
+      "gain_percent": 135.1
+    },
+    {
+      "kind": "draw",
+      "seed": 47,
+      "gain_percent": 133.8
+    },
+    {
+      "kind": "draw",
+      "seed": 48,
+      "gain_percent": 100.0
+    },
+    {
+      "kind": "draw",
+      "seed": 49,
+      "gain_percent": 100.0
+    },
+    {
+      "kind": "draw",
+      "seed": 50,
+      "gain_percent": 133.8
+    },
+    {
+      "kind": "draw",
+      "seed": 51,
+      "gain_percent": 135.1
+    },
+    {
+      "kind": "random",
+      "seed": 42,
+      "gain_percent": 135.1
+    },
+    {
+      "kind": "random",
+      "seed": 43,
+      "gain_percent": 100.0
+    },
+    {
+      "kind": "random",
+      "seed": 44,
+      "gain_percent": 101.3
+    }
+  ]
+}

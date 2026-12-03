@@ -52,7 +52,7 @@ LINKSET, GRAPH, PROJECT = "linkset_main", "graph_main", "p"  # names as in ghabx
 
 
 class GraphabError(RuntimeError):
-    """Graphab did not produce a score. The message holds the command and the end of its error output."""
+    """An error starting Graphab, running a command or obtaining a usable result."""
 
 
 @dataclass(frozen=True)
@@ -398,14 +398,27 @@ def graphab_paths(jar=None, java=None):
 
 @dataclass(frozen=True, eq=False)
 class GraphabEvaluator:
-    """Connectivity through the common prepare/evaluate/close API.
+    """A connectivity scorer that runs Graphab on the rendered landscape.
 
-    The JAR comes from ``jar`` or ``AUGURL_GRAPHAB_JAR``, in that order.
-    Java comes from ``java``, then ``AUGURL_JAVA``, then ``java`` on PATH.
-    One binding is kept until close. It creates and removes a separate project
-    for every score.
-    Supplied capacities use the binding's existing capacity-file route; ordinary
-    patch-area states keep its single-command route.
+    Attributes
+    ----------
+    recipe : ConnectivityRecipe
+        Recipe with eight-neighbour movement and zero probability cutoff.
+        Within-patch path travel in Graphab requires saved paths.
+    jar : str or Path or None
+        Graphab JAR. If omitted, the scorer reads `AUGURL_GRAPHAB_JAR`.
+    java : str or Path or None
+        Java executable. If omitted, the scorer tries `AUGURL_JAVA`, then
+        searches for `java` on the executable path.
+    threads : int or None
+        Number of processors to request from Graphab, or `None` to use its default.
+    timeout : float
+        Time limit in seconds for each Java command.
+    work_dir : str or Path or None
+        Parent folder for the scorer's temporary folder. `None` uses the
+        system temporary folder.
+    _binding : Graphab or None
+        Internal runtime that owns the working folders for prepared evaluations.
     """
 
     recipe: ConnectivityRecipe
@@ -424,21 +437,28 @@ class GraphabEvaluator:
 
     @property
     def settings(self) -> RecipeSettings:
+        """The recipe settings used to identify reusable measurements."""
         return self.recipe.to_mapping()
 
     @property
     def binding(self) -> Graphab | None:
-        """Prepared runtime, or None before prepare and after close.
+        """The prepared Graphab runtime, or `None` before preparation and after closing.
 
-        Its public ``jar`` and ``java`` identify the resolved tools;
-        ``java_command`` is the full command prefix. ``root`` holds its run
-        folders, ``keep_runs`` controls their retention and ``timeout`` is the
-        time limit per command. Retention and the time limit may be changed
-        on this runtime without changing the evaluator's frozen configuration.
+        Its `jar`, `java` and `java_command` identify the configured tools.
+        Its `root` contains the working folders. Change `keep_runs` to retain
+        them, or `timeout` to change the per-command limit in seconds.
         """
         return self._binding
 
     def prepare(self, problem) -> None:
+        """Locate the JAR and Java and open the working folder for scoring.
+
+        Parameters
+        ----------
+        problem : Problem
+            Planning problem using this scorer. Preparation opens one runtime,
+            which subsequent calls reuse until `close`.
+        """
         if self._binding is not None:
             return
         jar, java = graphab_paths(self.jar, self.java)
@@ -452,6 +472,21 @@ class GraphabEvaluator:
         object.__setattr__(self, "_binding", binding)
 
     def evaluate(self, state) -> Indicators:
+        """Score the state with the prepared Graphab runtime.
+
+        Parameters
+        ----------
+        state : RenderedState
+            State supplying habitat, resistance and cell size. By default each
+            patch contributes its area. A capacity layer supplies finite,
+            nonnegative amounts per cell, zero outside habitat.
+
+        Returns
+        -------
+        Indicators
+            PC, EC and N from the requested metric. The recorded route identifies
+            a Graphab run or the formula for fewer than two retained patches.
+        """
         if self._binding is None:
             raise RuntimeError("prepare the Graphab evaluator before evaluation")
         habitat = state.layers["habitat"]
@@ -478,6 +513,7 @@ class GraphabEvaluator:
         )
 
     def close(self) -> None:
+        """Close the prepared runtime and release its working folder unless retained."""
         if self._binding is not None:
             self._binding.close()
             object.__setattr__(self, "_binding", None)

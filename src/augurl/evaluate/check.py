@@ -67,11 +67,34 @@ def check_evaluator(
     update_rel_tol: float,
     update_abs_tol: float,
 ) -> None:
-    """Check a prepared producer on the supplied plans, raising ValueError on a mismatch.
+    """Check whether repeated measurements and one-choice updates agree.
 
-    Use an uncached problem. Each plan gets two full evaluations. For an
-    incremental producer, every choice also gets a fresh full predecessor and
-    an update. The two tolerance pairs apply to the respective comparisons.
+    Measure each plan twice and compare each signal's value and unit. If the
+    scorer supports updates, remove each choice in turn, measure that plan in
+    full and add the choice back with the scorer's update method.
+
+    Parameters
+    ----------
+    problem : Problem
+        Prepared problem that supplies the scorer. Its `cache_size` must be zero.
+    plans : Sequence[Plan]
+        One or more plans to render. Include a plan with at least one choice
+        when checking a scorer that supports updates.
+    full_rel_tol : float
+        Relative tolerance between two full measurements of a signal, as a fraction.
+    full_abs_tol : float
+        Absolute tolerance between full measurements, in each signal's units.
+    update_rel_tol : float
+        Relative tolerance between an update and a full measurement, as a fraction.
+    update_abs_tol : float
+        Absolute tolerance between an update and a full measurement, in each signal's units.
+
+    Raises
+    ------
+    ValueError
+        If caching is enabled, the plans omit a required case, a measurement
+        fails, the scorer breaks its signal or settings contract, units
+        differ, or values differ beyond the stated tolerances.
     """
     if not plans:
         raise ValueError("at least one plan is required")

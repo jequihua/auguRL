@@ -1,0 +1,11 @@
+case_folder: my_case
+run_folder: runs/first
+budget: 2
+distance: 6
+iterations: 1
+hours: 0.2
+num_env_runners: 0
+train_batch_size: 32
+minibatch_size: 16
+num_epochs: 1
+hidden: 8

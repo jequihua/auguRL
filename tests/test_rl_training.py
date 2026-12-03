@@ -321,8 +321,8 @@ def test_ppo_configuration_and_one_update_leave_no_runtime_or_scratch(tmp_path):
     assert config.num_epochs == 6
     assert config.minibatch_size == 500
     assert config.env_config["max_drop_fraction"] == 0.05
-    for invalid in (-1, 17, True):
-        with pytest.raises(ValueError, match="from 0 to 16"):
+    for invalid in (-1, 4097, True):
+        with pytest.raises(ValueError, match="^num_env_runners must be from 0 to 4096$"):
             build_ppo_config(tiny_problem, num_env_runners=invalid)
     for invalid in (-0.01, 1, float("nan"), float("inf"), True):
         with pytest.raises(ValueError, match="max_drop_fraction"):

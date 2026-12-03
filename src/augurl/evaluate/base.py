@@ -17,10 +17,27 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Indicators:
-    """Absolute measurements and the small record needed to interpret them.
+    """Signal values from one state and the information needed to interpret them.
 
-    ``error_bounds`` bounds each named indicator's underestimate from a cutoff,
-    in that indicator's units. Zero means exact; an absent entry makes no claim.
+    Attributes
+    ----------
+    values : Mapping[str, float]
+        Absolute, finite measurements keyed by signal name.
+    units : Mapping[str, str]
+        Unit of measurement for each signal.
+    domain_area : float
+        Area of the whole grid in squared cell-size units. Must be finite and positive.
+    route : str
+        Name of the method the scorer used to obtain the values.
+    seconds : float
+        Elapsed time reported by the scorer, in seconds.
+    settings : Mapping[str, object]
+        Settings the scorer recorded for this measurement.
+    recipe : Mapping[str, object] or None
+        Measurement recipe, if the scorer reports one.
+    error_bounds : Mapping[str, float]
+        Upper bound on the underestimate due to a cutoff, in each signal's units.
+        Zero means the cutoff introduces no error. An absent entry gives no bound.
     """
 
     values: Mapping[str, float]
@@ -107,13 +124,31 @@ def register_signal_family(
     check_bounds: Callable[[Indicators], None] | None = None,
     references: Callable[[Problem], Mapping[str, float]] | None = None,
 ) -> None:
-    """Register checks and optional reference ceilings for this family's signals.
+    """Register a problem family's signal names, checks and reference values.
 
-    Set ``require_all`` when the signals must occur together. Per-value checks
-    precede result identities. Bounds checks follow validation of supplied
-    bounds. The references callback uses the problem's fixed inputs to give
-    ceilings over all possible interventions, independent of its budget.
-    Import the family's registration module from its producers.
+    Parameters
+    ----------
+    names : tuple[str, ...]
+        Nonempty collection of signal names owned by this family.
+    validate : Callable[[Indicators], None]
+        Check relationships between signals in a result that contains a family member.
+        Raise an exception if a relationship fails.
+    require_all : bool
+        Require all family members whenever a result contains any of them.
+    check_value : Callable[[str, float], None] or None
+        Check one member's name and value before the general finiteness check.
+    check_bounds : Callable[[Indicators], None] or None
+        Check the family's error bounds after the general checks on supplied bounds.
+    references : Callable[[Problem], Mapping[str, float]] or None
+        Compute reference values by signal name from the problem's fixed inputs.
+        Each value is a ceiling across interventions, independent of the budget.
+
+    Raises
+    ------
+    ValueError
+        If the names are missing or invalid, or another registration owns one of them.
+    TypeError
+        If a supplied check or reference function is not callable.
     """
     if isinstance(names, str) or not names or any(not isinstance(n, str) or not n for n in names):
         raise ValueError("a signal family needs nonempty string names")
@@ -152,7 +187,28 @@ def signal_references(problem: Problem) -> Mapping[str, float]:
 
 
 def validate_indicators(result: Indicators, required: tuple[str, ...] = ()) -> Indicators:
-    """Check the result, including the rules of each family it represents."""
+    """Check signal values, units, metadata and the rules of their families.
+
+    Parameters
+    ----------
+    result : Indicators
+        Signals from one state, with the units and metadata supplied by the scorer.
+    required : tuple[str, ...]
+        Signal names that must occur in the result. A family can require further names.
+
+    Returns
+    -------
+    Indicators
+        The supplied result after it passes the checks.
+
+    Raises
+    ------
+    ValueError
+        If a required signal is missing, a name or unit is empty or invalid, or a
+        value is nonfinite. The domain area must be finite and positive, the time
+        finite and nonnegative, and the route a nonempty string. Each error bound
+        must name a supplied signal and be finite and nonnegative.
+    """
     missing = set(required) - result.values.keys()
     # Family identities and bounds use their own producer's recipe and metadata.
     # CombinedIndicators validates each constituent before forming its union.
@@ -197,10 +253,12 @@ def validate_indicators(result: Indicators, required: tuple[str, ...] = ()) -> I
 
 
 class Evaluator(Protocol):
-    """Declare the grid layers used by this producer in ``required_layers``.
+    """Protocol for a scorer that measures the state of a plan.
 
-    This optional collection defaults to no layers. Problem checks each named layer
-    before it prepares any producer.
+    Supply a short `name` and the signal names in `provides`. Implement
+    `prepare`, `evaluate` and `close`. To require particular grid layers,
+    declare their names in `required_layers`. The problem checks for those
+    layers before preparing any scorer.
     """
 
     # Consumers only read these attributes. A nominal subclass can still set
@@ -208,44 +266,115 @@ class Evaluator(Protocol):
     if TYPE_CHECKING:
 
         @property
-        def name(self) -> str: ...
+        def name(self) -> str:
+            """Short name that identifies this scorer within a problem."""
+            ...
 
         @property
-        def provides(self) -> tuple[str, ...]: ...
+        def provides(self) -> tuple[str, ...]:
+            """Names of the signals this scorer returns for every state."""
+            ...
 
-    def prepare(self, problem) -> None: ...
+    def prepare(self, problem) -> None:
+        """Set up the scorer before the problem measures its empty plan.
 
-    def evaluate(self, state: RenderedState) -> Indicators: ...
+        Parameters
+        ----------
+        problem : Problem
+            Problem whose fixed inputs the scorer can use for all its measurements.
+        """
+        ...
+
+    def evaluate(self, state: RenderedState) -> Indicators:
+        """Measure every declared signal on the supplied state.
+
+        Parameters
+        ----------
+        state : RenderedState
+            Landscape and protection after the plan's choices have been applied.
+
+        Returns
+        -------
+        Indicators
+            Absolute signal values, their units and the domain area of this state.
+        """
+        ...
 
     def close(self) -> None:
-        """Release resources, including when the producer was never prepared."""
+        """Release the scorer's resources, even if preparation never ran."""
         ...
 
 
 class ConfiguredEvaluator(Evaluator, Protocol):
-    """A producer exposes its score-affecting settings for caching or one-choice updates."""
+    """Protocol for a scorer whose results can be reused under the same settings.
+
+    Provide the members of `Evaluator` and a `settings` mapping. The problem
+    can reuse the whole signal record. Include every setting that can affect
+    the measurements or their metadata, including units, recipe and error bounds.
+    """
 
     if TYPE_CHECKING:
 
         @property
-        def settings(self) -> Mapping[str, Hashable]: ...
+        def settings(self) -> Mapping[str, Hashable]:
+            """Settings that affect the signal record, with string keys and hashable values."""
+            ...
 
 
 class IncrementalEvaluator(ConfiguredEvaluator, Protocol):
-    """Optional one-choice update, using this evaluator's previous result.
+    """Protocol for a scorer that can update its signals after one more choice.
 
-    The problem supplies states from the same problem and settings, with exactly
-    one choice added. Offer this method when updating can cost less than a full
-    evaluation and returns the same checked indicators.
+    Provide the members of `ConfiguredEvaluator` and implement `evaluate_addition`
+    so that the updated signals agree with a full measurement of the new state.
     """
 
-    def evaluate_addition(self, before: RenderedState, previous: Indicators, after: RenderedState) -> Indicators: ...
+    def evaluate_addition(self, before: RenderedState, previous: Indicators, after: RenderedState) -> Indicators:
+        """Update the previous signals for a plan with one added choice.
+
+        Parameters
+        ----------
+        before : RenderedState
+            State of the plan before adding the choice.
+        previous : Indicators
+            This scorer's result for `before` under the same settings.
+        after : RenderedState
+            State of the same problem after adding the choice.
+
+        Returns
+        -------
+        Indicators
+            Absolute measurements of `after`, including every declared signal.
+        """
+        ...
 
 
 class AffectedActionsEvaluator(Evaluator, Protocol):
-    """Offer this hook when a producer can identify which remaining gains may change."""
+    """Protocol for a scorer that identifies choices whose gains may change.
 
-    def affected_actions(self, problem: Problem, chosen: Action, remaining: tuple[Action, ...]) -> Iterable[Action]: ...
+    Provide the members of `Evaluator` and implement `affected_actions` to tell
+    greedy search which gains it must measure again after a choice.
+    """
+
+    def affected_actions(self, problem: Problem, chosen: Action, remaining: tuple[Action, ...]) -> Iterable[Action]:
+        """Identify remaining choices whose gains may have changed.
+
+        Parameters
+        ----------
+        problem : Problem
+            Planning problem that uses this scorer.
+        chosen : Action
+            Intervention name and unit identifier just added to the plan.
+        remaining : tuple[Action, ...]
+            Choices whose previously measured gains are under consideration.
+
+        Returns
+        -------
+        Iterable[Action]
+            Choices from `remaining` whose gains need to be measured again.
+            Include a choice whenever its gain might have changed.
+        """
+        ...
 
 
 EVALUATORS: dict[str, type[Evaluator]] = {}
+"""Scorer classes keyed by the short names used to select them."""

@@ -10,19 +10,41 @@ from .shortfall import ShortfallObjective
 
 
 def designation_features(problem: Problem, score: Score) -> tuple[np.ndarray, np.ndarray]:
-    """Return unpadded rows in ``problem.units.ids`` order and global features.
+    """Build the per-unit and whole-problem observations for a designation plan.
 
-    Columns are selected (including initial protection), available, cost/budget,
-    current weighted shortfall gain, gain/cost * budget/number of real units,
-    then amount/target and current contribution/target for each feature in the
-    evaluator's order. Selected units contribute zero further gain; other rows
-    show their potential contribution even when currently unavailable.
+    Parameters
+    ----------
+    problem : Problem
+        Protection problem with a single money account, a habitat scorer
+        and a shortfall objective for the same features.
+    score : Score
+        Score of the current plan in that problem, including balances and
+        credited habitat amounts.
 
-    Global entries are residual shortfall/target in that same feature order,
-    budget remaining/budget, and the share of real units already selected.
-    Zero targets have zero normalised amounts and contributions. A zero budget
-    uses one as its cost scale, and a free unit uses its gain as the finite
-    gain-per-cost feature. Availability still comes exclusively from the core.
+    Returns
+    -------
+    tuple[numpy.ndarray, numpy.ndarray]
+        Unpadded unit rows, then a global vector. In unit order, each row
+        starts with selection (including initial reserves), availability,
+        cost divided by budget, weighted shortfall gain and scaled gain per
+        cost. The remaining columns give each amount divided by its target,
+        followed by the potential contribution to each unmet target, also
+        divided by its target. Both groups follow feature order. Selected
+        units have zero further contribution.
+
+        The global vector gives the unmet fraction of each target, remaining
+        money divided by budget and the fraction of units already selected.
+        Zero targets give zero normalised values. A zero budget uses one
+        for the cost and balance denominators. For positive costs, gain per
+        cost is scaled by budget divided by the number of units. A free unit
+        uses its gain directly.
+
+    Raises
+    ------
+    ValueError
+        The problem lacks the required scorer, objective or protection
+        intervention, their feature names differ, or its budget and charges
+        do not use the single money account.
     """
     evaluator, objective = problem.evaluator, problem.objective
     if (

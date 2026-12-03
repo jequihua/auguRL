@@ -19,11 +19,20 @@ def habitat_indicator_name(feature: str) -> str:
 
 @dataclass(frozen=True, eq=False)
 class HabitatEvaluator:
-    """Rows follow the prepared problem's unit order; columns follow features.
+    """A scorer that credits feature amounts for each protected unit once.
 
-    Initial protection and selected protection form a set: a unit's table row
-    is counted once, regardless of its cell coverage or its acquisition cost.
-    Each feature is reported as ``habitat:<feature>`` in the common indicators.
+    Attributes
+    ----------
+    amounts : numpy.ndarray
+        Finite, nonnegative habitat amounts. Each row corresponds to a unit
+        in the prepared problem's unit order. Each column corresponds to a feature.
+    features : tuple[str, ...]
+        Distinct nonempty feature labels, in column order.
+    initially_protected : frozenset[int]
+        Unit IDs credited before any choices. Additional protection on a unit
+        already credited does not count its amount twice.
+    _indices : Mapping[int, int] or None
+        Internal lookup from prepared unit IDs to row positions in the amounts table.
     """
 
     amounts: np.ndarray
@@ -53,15 +62,24 @@ class HabitatEvaluator:
 
     @property
     def provides(self) -> tuple[str, ...]:
+        """The `habitat:<feature>` signal names in table-column order."""
         return tuple(habitat_indicator_name(feature) for feature in self.features)
 
     @property
     def settings(self) -> dict[str, int]:
         # Amounts, feature labels and existing protection are fixed inputs of
         # the prepared problem; caches never cross that problem boundary.
+        """The number of initially protected units in this scorer's settings."""
         return {"initially_protected_units": len(self.initially_protected)}
 
     def prepare(self, problem) -> None:
+        """Associate the rows of the amounts table with the problem's unit IDs.
+
+        Parameters
+        ----------
+        problem : Problem
+            Problem with one unit per table row, including all initially protected IDs.
+        """
         if len(problem.units.ids) != len(self.amounts):
             raise ValueError("amounts need one row per unit")
         for unit_id in self.initially_protected:
@@ -71,6 +89,20 @@ class HabitatEvaluator:
         )
 
     def evaluate(self, state) -> Indicators:
+        """Sum each habitat feature across the union of protected units.
+
+        Parameters
+        ----------
+        state : RenderedState
+            Rendered state supplying the newly designated unit IDs and domain area.
+
+        Returns
+        -------
+        Indicators
+            One `habitat:<feature>` signal in amount units for each column.
+            Each credited unit contributes its whole table row regardless of
+            the fraction of a cell that it covers.
+        """
         started = perf_counter()
         if self._indices is None:
             raise RuntimeError("prepare the habitat evaluator before evaluation")
@@ -91,4 +123,4 @@ class HabitatEvaluator:
         )
 
     def close(self) -> None:
-        """No external resources are retained."""
+        """Finish using the scorer, which has no external resources to release."""

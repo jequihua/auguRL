@@ -29,7 +29,14 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class EndRule:
-    """Optional action horizon; a problem also ends when no action remains."""
+    """An optional limit on the number of choices in a plan.
+
+    Attributes
+    ----------
+    max_actions : int or None
+        Maximum number of choices, including zero for an empty plan.
+        With no limit, the problem ends when no choice is available.
+    """
 
     max_actions: int | None = None
 
@@ -40,6 +47,23 @@ class EndRule:
             raise ValueError("max_actions must be a nonnegative integer or None")
 
     def reached(self, plan: Plan) -> bool:
+        """Check whether a plan has reached the choice limit.
+
+        Parameters
+        ----------
+        plan : Plan
+            Choices to count against the limit.
+
+        Returns
+        -------
+        bool
+            True at the limit and false below it or with no limit set.
+
+        Raises
+        ------
+        ValueError
+            The plan exceeds the limit.
+        """
         if self.max_actions is None:
             return False
         if len(plan.choices) > self.max_actions:
@@ -49,6 +73,20 @@ class EndRule:
 
 @dataclass(frozen=True)
 class Score:
+    """A plan and the measurements made after applying its choices.
+
+    Attributes
+    ----------
+    plan : Plan
+        Set of choices that was scored.
+    state : RenderedState
+        Landscape, protected units and account balances after those choices.
+    indicators : Indicators
+        Signals from the scorer, with their units and scoring metadata.
+    objective : float
+        Value of the problem's objective for these signals and balances.
+    """
+
     plan: Plan
     state: RenderedState
     indicators: Indicators
@@ -61,17 +99,45 @@ class Score:
 
 @dataclass(frozen=True)
 class Problem:
-    """One prepared problem, optionally caching indicators in bounded memory.
+    """A landscape and the rules for choosing, applying and scoring a plan.
 
-    A cache is private to this problem: landscape, units and evaluator inputs
-    stay fixed. To opt in, an evaluator exposes a ``settings`` mapping of
-    hashable, score-affecting settings. Its (plan, sorted settings) keys prevent
-    reuse under different recipes. FIFO eviction bounds entries; zero disables
-    caching. Objectives and rendered states are recomputed even on cache hits.
+    Construction prepares the scorer and scores the empty plan. A cache
+    belongs to one problem and stores signal records by plan and scorer settings.
+    Even on a cache hit the problem renders the state and computes the objective.
 
-    Supply a sequence to combine producers with distinct names and signals.
-    Each cache miss evaluates them all. Read their individual results from
-    score.indicators.by_producer. A one-element sequence uses its producer directly.
+    Attributes
+    ----------
+    landscape : Landscape
+        Grid and named layers before any choices.
+    units : Units
+        Sites available to the interventions on that grid.
+    interventions : Mapping[str, Intervention]
+        Interventions keyed by their names.
+    budget : Budget
+        Initial limits of the accounts charged for choices.
+    evaluator : Evaluator
+        Prepared scorer. The constructor accepts a scorer or a nonempty sequence
+        of scorers. A single scorer, even in a sequence of length one, becomes
+        the attribute directly. Two or more scorers with distinct names and
+        signals form one combined scorer. It measures every member on each
+        cache miss and exposes their results in `score.indicators.by_producer`.
+    objective : ObjectiveProtocol
+        Rule for combining the measured signals and account balances.
+    end_rule : EndRule
+        Optional choice limit in addition to the budget and eligibility rules.
+    protection_coverage_threshold : float
+        Minimum fraction of a cell that must be covered by protected units
+        for the cell to count as protected. Must be above zero and at most one.
+    cache_size : int
+        Maximum number of signal records to retain. Zero disables caching.
+        A positive size requires hashable scorer settings. On reaching the
+        limit, the next insertion evicts the oldest entry.
+    signal_references : Mapping[str, float]
+        Reference values that the registered signal families supply for this problem.
+    reward_scale : float or None
+        Static scale from the objective, or None when no static scale is available.
+    initial_score : Score
+        Score of the empty plan on the initial landscape.
     """
 
     landscape: Landscape
@@ -113,6 +179,18 @@ class Problem:
         object.__setattr__(self, "initial_score", self._score(empty, state))
 
     def render(self, plan: Plan) -> RenderedState:
+        """Apply the plan to the initial landscape and accounts.
+
+        Parameters
+        ----------
+        plan : Plan
+            Choices to validate and apply.
+
+        Returns
+        -------
+        RenderedState
+            Layers, protection and account balances after the choices.
+        """
         self.end_rule.reached(plan)  # Also refuses plans beyond the horizon.
         return render(
             self.landscape,
@@ -124,6 +202,18 @@ class Problem:
         )
 
     def available_actions(self, plan: Plan) -> tuple[Action, ...]:
+        """List the choices that can be added to a plan.
+
+        Parameters
+        ----------
+        plan : Plan
+            Choices already made.
+
+        Returns
+        -------
+        tuple of Action
+            Available intervention and unit pairs, empty when the plan is complete.
+        """
         mask = action_mask(
             self.landscape,
             self.units,
@@ -137,6 +227,20 @@ class Problem:
         return tuple(action for action, available in mask.items() if available)
 
     def apply(self, plan: Plan, action: Action) -> Plan:
+        """Add an available choice to a plan.
+
+        Parameters
+        ----------
+        plan : Plan
+            Plan before the choice.
+        action : Action
+            Intervention name and unit identifier to add.
+
+        Returns
+        -------
+        Plan
+            A new plan containing the additional choice.
+        """
         if self.end_rule.reached(plan):
             raise ValueError("no action is available after the action horizon")
         return apply_action(
@@ -150,13 +254,35 @@ class Problem:
         )
 
     def is_complete(self, plan: Plan) -> bool:
+        """Return true when no further choice is available.
+
+        Parameters
+        ----------
+        plan : Plan
+            Plan to check under the problem's eligibility, budget and end rules.
+
+        Returns
+        -------
+        bool
+            True when no choice can be added.
+        """
         return not self.available_actions(plan)
 
     def affected_actions(self, chosen: Action, remaining: tuple[Action, ...]) -> tuple[Action, ...]:
-        """Ask the optional evaluator hook which marginal objective gains changed.
+        """Find the remaining choices whose objective gains may have changed.
 
-        Objectives without a linear decomposition may couple independent indicators.
-        Evaluators without the hook conservatively invalidate every gain.
+        Parameters
+        ----------
+        chosen : Action
+            Choice just added to the plan.
+        remaining : tuple of Action
+            Choices whose gains the solver might reuse.
+
+        Returns
+        -------
+        tuple of Action
+            Choices identified by the scorer, or all remaining choices if the
+            objective has no linear terms or the scorer has no such method.
         """
         influence: Callable[[Problem, Action, tuple[Action, ...]], Iterable[Action]] | None = getattr(
             self.evaluator, "affected_actions", None
@@ -207,19 +333,43 @@ class Problem:
         return score
 
     def score(self, plan: Plan, *, use_cache: bool = True, previous: Score | None = None) -> Score:
-        """Validate and score, optionally updating a same-problem predecessor.
+        """Render a plan, measure its signals and compute its objective.
 
-        Exactly one added choice and unchanged evaluator settings permit the
-        optional evaluate_addition route. Missing or incompatible predecessors
-        fall back to full evaluation. use_cache=False forces full evaluation,
-        bypassing both stored indicators and the previous result.
+        Parameters
+        ----------
+        plan : Plan
+            Choices to score under this problem's rules.
+        use_cache : bool
+            Allow stored signals or an incremental update. False forces a
+            full evaluation and bypasses cache reads and writes.
+        previous : Score or None
+            Optional score issued by this problem under the same settings.
+            A scorer that supports updates can use it when the plan adds
+            exactly one choice. An incompatible predecessor is ignored.
+
+        Returns
+        -------
+        Score
+            The plan, its rendered state, checked signals and objective value.
         """
         return self._score(plan, self.render(plan), use_cache=use_cache, previous=previous)
 
     def close(self) -> None:
+        """Release the resources held by the problem's scorer."""
         self.evaluator.close()
 
     def owns_score(self, score: Score) -> bool:
-        """Whether an unmodified score belongs to this problem's current settings."""
+        """Check whether this problem issued a score under its current settings.
+
+        Parameters
+        ----------
+        score : Score
+            Score whose origin and recorded settings to check.
+
+        Returns
+        -------
+        bool
+            True for a score carrying this problem's source marker and matching settings.
+        """
         settings = producer_settings(self.evaluator)
         return isinstance(score, Score) and score._source is self._score_source and score._settings == settings

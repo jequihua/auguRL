@@ -22,14 +22,33 @@ def designation_problem(
     initially_protected=(),
     excluded=(),
 ) -> Problem:
-    """Rows are unit IDs 0..n-1; columns follow the target mapping's order.
+    """Build a protection problem from habitat amounts, targets and acquisition costs.
 
-    Costs and the budget describe new acquisitions only. Initially protected
-    units contribute amounts without a charge or an available action. Excluded
-    units cannot be selected; any existing protection on them still counts.
-    The one-row grid is only a carrier for the ordinary core planning API.
-    Credited indicators are named ``habitat:<feature>``; targets and weights
-    retain the input feature labels.
+    Parameters
+    ----------
+    amounts : array_like
+        Nonnegative finite habitat amounts, with one row per unit and one
+        column per feature in the iteration order of `targets`. Row indices
+        starting at zero are the unit IDs.
+    costs : array_like
+        Acquisition costs in money units, one per row.
+    targets : Mapping[str, float]
+        Nonnegative target for each feature, in the units of its amounts.
+    weights : Mapping[str, float]
+        Nonnegative weights for the same feature labels. If any target is
+        positive, at least one positive target must have a positive weight.
+    budget : float
+        Money available for new acquisitions.
+    initially_protected : Iterable[int], optional
+        Unit IDs whose amounts already count without a charge.
+    excluded : Iterable[int], optional
+        Unit IDs that cannot be acquired. Existing protection on them still counts.
+
+    Returns
+    -------
+    Problem
+        Protection choices on a one-row grid, scored by negative weighted
+        shortfall. The habitat signal for each feature is `habitat:<feature>`.
     """
     objective = ShortfallObjective(targets, weights)
     evaluator = HabitatEvaluator(amounts, tuple(objective.targets), frozenset(initially_protected))
@@ -51,10 +70,27 @@ def designation_problem(
 
 
 def toy_designation_problem(seed: int, n_units: int = 40, n_features: int = 10) -> Problem:
-    """Port of evidence/rllib_v3/v3_common.py's make_instance generator.
+    """Generate a repeatable protection problem with synthetic habitat amounts.
 
-    No evidence module or RL dependency is imported. Feature weights are one;
-    the original generator's draw order, targets and budget are preserved.
+    Parameters
+    ----------
+    seed : int
+        Seed for the random generator that draws habitat amounts and costs.
+    n_units : int, optional
+        Positive number of units in the amounts table.
+    n_features : int, optional
+        Positive number of habitat features.
+
+    Returns
+    -------
+    Problem
+        Problem with equally weighted targets of 30 per cent of each
+        feature's total amount. The budget is 7 per cent of total unit costs.
+
+    Raises
+    ------
+    ValueError
+        A unit or feature count is not a positive integer.
     """
     if as_id(n_units) == 0 or as_id(n_features) == 0:
         raise ValueError("the toy instance needs positive unit and feature counts")

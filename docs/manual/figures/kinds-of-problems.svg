@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="372" viewBox="0 0 720 372">
+  <title>Kinds of Problems</title>
+  <desc>Three columns compare the kinds of problem. Restoration for connectivity chooses polygons on a raster and measures connectivity; it works from the command line and from Python. Designation chooses sites from a table and measures unmet targets. A problem of your own chooses what you define. The last two are used from Python, with solvers and training.</desc>
+  <defs>
+    <g id="habitat">
+      <rect width="16" height="16" fill="#31775f" stroke="#172c32" stroke-width="2.5"/>
+      <path d="m4 11 3-6 m2 6 3-6" fill="none" stroke="#faf8f2" stroke-width="1.5"/>
+    </g>
+    <g id="available">
+      <circle r="8" fill="#172c32"/>
+      <path d="m-4 0 3 3 5-6" fill="none" stroke="#faf8f2" stroke-width="1.5"/>
+    </g>
+    <circle id="unavailable" r="7" fill="#faf8f2" stroke="#455d61" stroke-width="2"/>
+  </defs>
+  <rect width="720" height="372" rx="16" fill="#faf8f2"/>
+  <!-- The comparison spans x=24 to x=696, in three columns of 224 units. -->
+  <path d="M248 20v292 M472 20v292 M24 148h672 M24 224h672" fill="none" stroke="#8e9c96"/>
+  <g fill="#172c32" font-family="system-ui, sans-serif" font-size="16" font-weight="600" text-anchor="middle">
+    <text x="136" y="40">Restoration for connectivity</text>
+    <text x="360" y="40">Designation</text>
+    <text x="584" y="40">A problem of your own</text>
+  </g>
+
+  <!-- The raster, the site-by-feature table and the three tiles are planning inputs. -->
+  <g transform="translate(88 64)">
+    <rect width="96" height="64" fill="#f2e9d4" stroke="#8e9c96"/>
+    <path d="M16 0v64 M32 0v64 M48 0v64 M64 0v64 M80 0v64 M0 16h96 M0 32h96 M0 48h96" stroke="#8e9c96"/>
+    <use href="#habitat" x="16" y="16"/>
+    <use href="#habitat" x="64" y="32"/>
+    <path d="m40 7 14 2 5 12-16 5z m-13 33 11-5 10 8-4 12-17-3z" fill="none" stroke="#a4421e" stroke-width="2.5"/>
+  </g>
+  <g transform="translate(312 64)">
+    <rect width="96" height="64" rx="6" fill="none" stroke="#455d61" stroke-width="1.5"/>
+    <path d="M24 0v64 M60 0v64 M0 16h96 M0 32h96 M0 48h96" fill="none" stroke="#8e9c96"/>
+    <g fill="#455d61">
+      <circle cx="12" cy="24" r="3"/><circle cx="12" cy="40" r="3"/><circle cx="12" cy="56" r="3"/>
+      <path d="M36 6h12v4H36z M72 6h12v4H72z"/>
+      <path d="M30 22h18v4H30z M66 22h8v4h-8z M30 38h8v4h-8z M66 38h24v4H66z M30 54h24v4H30z M66 54h16v4H66z"/>
+    </g>
+  </g>
+  <g fill="none" stroke="#455d61" stroke-width="2.5">
+    <rect x="528" y="72" width="32" height="40" rx="6"/>
+    <rect x="568" y="80" width="32" height="40" rx="6"/>
+    <rect x="608" y="72" width="32" height="40" rx="6"/>
+    <path d="M536 92h16 m-8-8v16 M576 100h16 M616 92h16 m-8-8v16"/>
+  </g>
+
+  <g font-family="system-ui, sans-serif">
+    <g fill="#455d61" font-size="14">
+      <text x="32" y="178">Chosen</text><text x="32" y="206">Measured</text>
+      <text x="256" y="178">Chosen</text><text x="256" y="206">Measured</text>
+      <text x="480" y="178">Chosen</text><text x="480" y="206">Measured</text>
+    </g>
+    <g fill="#172c32" font-size="16">
+      <text x="104" y="178">polygons to restore</text><text x="104" y="206">habitat connectivity</text>
+      <text x="328" y="178">sites to protect</text><text x="328" y="206">unmet targets</text>
+      <text x="552" y="178">what you define</text><text x="552" y="206">what you define</text>
+    </g>
+  </g>
+
+  <g>
+    <use href="#available" x="80" y="268"/><use href="#available" x="124" y="268"/>
+    <use href="#available" x="168" y="268"/><use href="#available" x="212" y="268"/>
+    <use href="#unavailable" x="304" y="268"/><use href="#available" x="348" y="268"/>
+    <use href="#available" x="392" y="268"/><use href="#available" x="436" y="268"/>
+    <use href="#unavailable" x="528" y="268"/><use href="#available" x="572" y="268"/>
+    <use href="#available" x="616" y="268"/><use href="#available" x="660" y="268"/>
+  </g>
+  <g fill="#455d61" font-family="system-ui, sans-serif" font-size="14" text-anchor="middle">
+    <text x="80" y="252">Command line</text><text x="124" y="294">Python</text>
+    <text x="168" y="252">Solvers</text><text x="212" y="294">Training</text>
+    <text x="304" y="252">Command line</text><text x="348" y="294">Python</text>
+    <text x="392" y="252">Solvers</text><text x="436" y="294">Training</text>
+    <text x="528" y="252">Command line</text><text x="572" y="294">Python</text>
+    <text x="616" y="252">Solvers</text><text x="660" y="294">Training</text>
+  </g>
+  <rect x="20" y="312" width="680" height="40" rx="6" fill="none" stroke="#455d61" stroke-width="1.5"/>
+  <text x="360" y="338" text-anchor="middle" fill="#172c32" font-family="system-ui, sans-serif" font-size="18" font-weight="600">One kind of object: a problem</text>
+</svg>

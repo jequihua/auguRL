@@ -148,25 +148,55 @@ def load_problem(
     cache_dir: str | Path | None = None,
     case_identity: CaseIdentity | None = None,
 ) -> Problem:
-    """Read ``<case>_{habitat,resistance}.tif`` and ``<case>_candidates.shp``.
+    """Load a restoration problem from habitat, resistance and candidate files.
 
-    The resolved folder name gives the case name. Candidate IDs use
-    ``candidate_`` or ``id`` when present, otherwise the shapefile record IDs. Integral,
-    nonnegative DBF floating-point IDs become integers; attributes stay raw.
+    Habitat cells have resistance one. Missing habitat marks cells outside
+    the domain, as does missing, non-finite or nonpositive resistance on
+    non-habitat cells.
 
-    Complete numeric columns become unit attributes; warnings name every
-    omitted column and its reason. Missing habitat is outside; non-habitat
-    cells with masked, non-finite or nonpositive resistance are also outside
-    (NaN resistance). Habitat resistance is 1, as in the prepared cases.
-    Footprints are kept on disk only when the caller supplies a cache directory.
-    A supplied case_identity records the first loaded inputs and checks later
-    loads against them. Supply a recipe to build the reference evaluator, or
-    pass an existing producer. The default objective uses the recipe's metric
-    (PC without a recipe). The returned problem owns its producer. If loading
-    fails, the caller retains ownership of a producer it supplied.
+    Parameters
+    ----------
+    case_folder : str or Path
+        Folder containing `<case>_habitat.tif`, `<case>_resistance.tif`
+        and `<case>_candidates.shp` with its companion files. The resolved
+        folder's name supplies `<case>`.
+    budget : int
+        Nonnegative number of selections. Restoring one unit costs one
+        selection.
+    recipe : ConnectivityRecipe or None
+        Recipe for the reference scorer. Although the default is `None`,
+        the reference scorer requires a recipe. You can omit it when
+        supplying your own scorer.
+    producer : Evaluator or None
+        Existing scorer to use, or `None` to construct the reference
+        scorer. On failure, a caller-supplied scorer stays with the caller.
+    objective : ObjectiveProtocol or None
+        Objective for scoring the plan. By default it uses the recipe's
+        metric, or `PC` when a scorer is supplied without a recipe.
+    cache_dir : str or Path or None
+        Optional folder for the polygon footprint cache. Omit to keep
+        footprints in memory only.
+    case_identity : CaseIdentity or None
+        Optional holder that records the input identity on the first load
+        and checks subsequent loads against it.
+
+    Returns
+    -------
+    Problem
+        Prepared problem with one restoration intervention. Close the
+        problem to release its scorer.
+
+    Raises
+    ------
+    ValueError
+        The budget is invalid, neither a producer nor a recipe was
+        supplied, the reference scorer does not support the recipe,
+        or a candidate would restore a cell outside the domain.
     """
     if isinstance(budget, bool) or not isinstance(budget, Integral) or budget < 0:
         raise ValueError("budget in selections must be a nonnegative integer")
+    if producer is None and recipe is None:
+        raise ValueError("recipe is required unless a producer is supplied")
     evaluator = ReferenceEvaluator(recipe) if producer is None else producer
     try:
         landscape, units = load_case(
@@ -201,13 +231,45 @@ def load_case(
     cache_dir: str | Path | None = None,
     case_identity: CaseIdentity | None = None,
 ) -> tuple[Landscape, Units]:
-    """Read one ``<case>_<layer>.tif`` per name and ``<case>_candidates.shp``.
+    """Read a family's raster layers and candidate polygons on a shared grid.
 
-    The first raster supplies the grid, transform and projected CRS. The family
-    receives all the masked rasters together, in declaration order, and the cell
-    size in metres. It returns a landscape with the declared layers on that grid.
-    A folder requires at least one layer. Candidate attributes, footprint caching
-    and the optional case identity follow the same rules as ``load_problem``.
+    The projected grid has square, north-up cells measured in metres. Unit
+    IDs come from `candidate_`, then `id`, then the shapefile record IDs.
+    Whole, nonnegative floating-point IDs are converted to integers. Complete
+    finite numeric columns become unit attributes. Warnings list omitted
+    columns and candidates that extend beyond the grid.
+
+    Parameters
+    ----------
+    case_folder : str or Path
+        Folder containing `<case>_<layer>.tif` for each layer and
+        `<case>_candidates.shp` with its companion files. The resolved
+        folder's name supplies `<case>`.
+    layer_names : sequence of str
+        Distinct names in the order expected by the family. The first
+        raster supplies the grid and coordinate reference system.
+    build_landscape : callable
+        Family function receiving the ordered mapping of names to masked
+        raster arrays and the cell width in metres. It must return a
+        landscape with those layers on the same grid.
+    cache_dir : str or Path or None
+        Optional folder for the polygon footprint cache.
+    case_identity : CaseIdentity or None
+        Optional holder that records or checks the identity of the grid,
+        layer data and polygon inputs.
+
+    Returns
+    -------
+    tuple of Landscape and Units
+        The family's landscape and the candidates with their grid
+        footprints and numeric attributes.
+
+    Raises
+    ------
+    ValueError
+        A layer or the candidate projection is invalid, the grids or
+        coordinate systems disagree, the built landscape does not match
+        the declared layers and grid, or a candidate has an empty footprint.
     """
     case = Path(case_folder).resolve()
     rasters, crs, transform = _case_rasters(case, layer_names)

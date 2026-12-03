@@ -12,10 +12,31 @@ from rasterio.crs import CRS
 
 
 def write_synthetic_case(folder: str | Path, size: int, seed: int) -> Path:
-    """Write a square case with two separate habitat patches and four candidates.
+    """Write a square restoration case with two patches and four candidates.
 
-    The folder must be new or empty. Each cell is one metre square. The seed
-    controls patch locations, resistance and candidate locations.
+    Parameters
+    ----------
+    folder : str or Path
+        New or empty case folder. Its name prefixes the input files.
+    size : int
+        Number of one-metre cells along each side, at least three.
+    seed : int
+        Nonnegative random seed for the patch rows, resistance values and
+        four distinct one-cell candidate polygons.
+
+    Returns
+    -------
+    Path
+        Folder containing the habitat and resistance rasters and the
+        projected candidate shapefile.
+
+    Raises
+    ------
+    ValueError
+        The side length is not an integer of at least three cells or the
+        random seed is invalid.
+    FileExistsError
+        The case folder already contains files or subfolders.
     """
     if isinstance(size, bool) or not isinstance(size, Integral) or size < 3:
         raise ValueError("size must be an integer of at least 3 cells per side")

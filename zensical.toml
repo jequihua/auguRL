@@ -1,0 +1,130 @@
+# The documentation site. Build it from this folder with `zensical build --strict`, or read it
+# while writing with `zensical serve`. The plan of the site says which pages `nav` lists.
+# The site loads nothing from another server: no web fonts, no repository widget, no renderer
+# for formulas or diagrams.
+
+[project]
+site_name = "auguRL"
+site_description = "Spatial conservation planning with pluggable scorers and reinforcement learning."
+site_author = "Julián Equihua"
+docs_dir = "docs/manual"
+site_dir = "site"
+nav = [
+  { "Home" = "index.md" },
+  { "Get Started" = [
+    "get-started/index.md",
+    { "Install" = "get-started/install.md" },
+    { "A First Plan" = "get-started/first-plan.md" },
+    { "A First Training" = "get-started/first-training.md" },
+  ] },
+  { "Concepts" = [
+    "concepts/index.md",
+    { "What a Problem Is" = "concepts/problem.md" },
+    { "Kinds of Problems" = "concepts/kinds.md" },
+    { "Connectivity and Its Scorers" = "concepts/connectivity.md" },
+    { "How a Policy Is Trained" = "concepts/training.md" },
+    { "The Run Folder" = "concepts/run-folder.md" },
+    { "Several Outcomes of One Plan" = "concepts/several-outcomes.md" },
+  ] },
+  { "How-To Guides" = [
+    "guides/index.md",
+    { "Prepare a Case Folder" = "guides/case-folder.md" },
+    { "Train, Continue and Judge" = "guides/train.md" },
+    { "Score with Graphab" = "guides/graphab.md" },
+    { "Use Block Patches" = "guides/block-patches.md" },
+    { "Run on a Cluster Node" = "guides/cluster.md" },
+    { "Solve Without Learning" = "guides/solvers.md" },
+    { "Designation: Choose Sites to Protect" = "guides/designation.md" },
+    { "Write a Scorer" = "guides/scorer.md" },
+    { "Define a Problem of Your Own" = "guides/own-problem.md" },
+    { "Plan for Several Aims" = "guides/several-aims.md" },
+    { "Write a Plan as a Shapefile" = "guides/plan-file.md" },
+    { "Troubleshooting" = "guides/troubleshooting.md" },
+  ] },
+  { "Reference" = [
+    "reference/index.md",
+    { "Command Line" = "reference/cli.md" },
+    { "Settings File" = "reference/settings.md" },
+    { "Run Folder Files" = "reference/run-folder.md" },
+    { "API" = [
+      "reference/api/index.md",
+      { "augurl.core" = "reference/api/core.md" },
+      { "augurl.problem" = "reference/api/problem.md" },
+      { "augurl.evaluate" = "reference/api/evaluate.md" },
+      { "augurl.objective" = "reference/api/objective.md" },
+      { "augurl.solve" = "reference/api/solve.md" },
+      { "augurl.io" = "reference/api/io.md" },
+      { "augurl.rl" = "reference/api/rl.md" },
+      { "Connectivity Family" = "reference/api/connectivity.md" },
+      { "Designation Family" = "reference/api/designation.md" },
+    ] },
+    { "Glossary" = "reference/glossary.md" },
+    { "Limits and Support" = "reference/limits.md" },
+    { "Change Log" = "reference/changelog.md" },
+    { "Licence and Citation" = "reference/licence.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+font = false
+features = [
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.tabs",
+  "navigation.top",
+  "search.highlight",
+  "toc.follow",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+def_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.details = {}
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+# Examples, settings files and the change log are shown by inclusion; paths start at this folder.
+pymdownx.snippets.base_path = ["."]
+pymdownx.snippets.check_paths = true
+pymdownx.snippets.dedent_subsections = true
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true
+
+# The API pages are rendered from the docstrings of the source, which are in NumPy style.
+[project.plugins.mkdocstrings.handlers.python]
+paths = ["src"]
+
+[project.plugins.mkdocstrings.handlers.python.options]
+docstring_style = "numpy"
+docstring_section_style = "table"
+heading_level = 2
+members_order = "source"
+merge_init_into_class = true
+separate_signature = true
+show_root_heading = true
+show_signature_annotations = true
+show_source = false
+show_symbol_type_heading = true
+show_symbol_type_toc = true

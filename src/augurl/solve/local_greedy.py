@@ -16,11 +16,23 @@ from .baselines import Search, SolveResult
 
 @dataclass(frozen=True, init=False)
 class SingletonScores:
-    """Problem-bound scalar scores and the winning singleton's rendered score.
+    """One objective per initial choice and one full score for the best choice.
 
-    Construct with ``from_scores(problem, scores)``; scores may be a generator
-    and may arrive in any order. Only one full Score is retained. Each score
-    must be an unmodified score issued by this problem under current settings.
+    Build the collection with `from_scores` or `score_singletons`. The
+    three underscored fields are internal to the solver.
+
+    Attributes
+    ----------
+    actions : tuple
+        Initially available intervention and unit pairs in sorted order.
+    objectives : tuple of float
+        Objective of each one-choice plan, in the same order.
+    _problem : Problem
+        Problem that issued the scores.
+    _settings : object
+        Scorer settings captured when the collection was built.
+    _best : Score or None
+        Highest scoring one-choice plan, or `None` with no initial choices.
     """
 
     actions: tuple
@@ -31,6 +43,22 @@ class SingletonScores:
 
     @classmethod
     def from_scores(cls, problem, scores):
+        """Collect one score for each initially available choice.
+
+        Parameters
+        ----------
+        problem : Problem
+            Problem that issued all the scores under its current settings.
+        scores : iterable of Score
+            Unmodified one-choice scores, in any order, each with a finite
+            objective. Supply each available choice exactly once.
+
+        Returns
+        -------
+        SingletonScores
+            Objectives in sorted choice order and the winner's full score.
+            The first sorted choice wins an exact tie.
+        """
         actions = tuple(sorted(problem.available_actions(Plan())))
         values = {}
         best = None
@@ -71,7 +99,19 @@ def _settings(problem):
 
 
 def score_singletons(problem: Problem) -> SingletonScores:
-    """Score each initially available candidate once, retaining no raster per candidate."""
+    """Score every choice available from the empty plan.
+
+    Parameters
+    ----------
+    problem : Problem
+        Problem whose initial score supplies the predecessor for each request.
+
+    Returns
+    -------
+    SingletonScores
+        One objective per initial choice and only the best choice's full
+        score in the returned collection.
+    """
     return SingletonScores.from_scores(
         problem,
         (
@@ -145,22 +185,36 @@ def _singleton_step(candidates, objectives, baseline):
 
 
 def state_from_singletons(problem: Problem, empty_objective: float, scores) -> dict:
-    """Build the first-choice state from rows containing an action and its objective.
+    """Build a local greedy continuation state from one-choice objectives.
 
-    Rows can arrive in any order, including the JSON records saved by a study.
-    Supply scores from the same problem and recipe used for continuation.
-    Gains use the active recipe's empty objective. If the evaluator settings
-    changed since problem construction, the state also keeps the singleton
-    objectives so replay can use its ordinary empty score as the baseline.
-    The constructor requests no scores.
+    Parameters
+    ----------
+    problem : Problem
+        Problem and scorer used to produce the rows and to resume the search.
+        The checkpoint requires a single scorer and an identifiable objective.
+    empty_objective : float
+        Finite objective for the empty plan under the same recipe. When the
+        problem still owns its initial score, this value must match it
+        within a relative tolerance of 1e-9.
+    scores : iterable of dict
+        One row per initial choice, in any order. Each row contains
+        `action` (intervention name and unit ID) and its finite `objective`.
 
-    Replay gives the same choices in order and the same objective to 1e-12
-    relative when each score was made from the preceding plan, as it is in
-    the search. For singleton rows, score_singletons does this when evaluator
-    settings have stayed the same since problem construction. Rows from full
-    evaluations or made after a settings change can differ from replay in the
-    last digits of the indicators. This can change a tie or amplify relative
-    error in an objective that subtracts nearly equal values.
+    Returns
+    -------
+    dict
+        State for `greedy_local`, containing the winning first choice if
+        any, marginal gains and a problem identifier. Building the state
+        requests no scores. When the settings have changed since problem
+        construction, the state keeps the individual objectives so the
+        search can recompute gains from its current empty-plan score.
+
+    Raises
+    ------
+    ValueError
+        A row lacks a required field, a choice repeats or the rows do not
+        cover the initial choices exactly. Invalid objectives and
+        incompatible empty-plan values also raise this error.
     """
     baseline = _current_initial_value(problem)
     empty_objective = _validate_empty(empty_objective, baseline)
@@ -213,6 +267,32 @@ def _read_state(problem, candidates, state, identity):
 
 @dataclass(frozen=True)
 class LocalGreedyResult(SolveResult):
+    """A local greedy plan with separate costs for search, checks and replay.
+
+    Attributes
+    ----------
+    plan : Plan
+        Choices in the returned plan.
+    score : Score
+        Measured signals, state and objective for that plan.
+    evaluations : int
+        Number of ordinary score requests, including cache hits. Gain checks
+        and replay requests have their own counts.
+    seconds : float
+        Elapsed search time in seconds, including checks and replay.
+    selection_order : tuple
+        Intervention and unit pairs in order for the returned plan.
+    check_evaluations : int
+        Number of extra score requests for checking retained gains.
+    checking_seconds : float
+        Seconds spent applying and scoring choices for those checks.
+    max_gain_relative_error : float
+        Largest observed absolute gain difference divided by the larger
+        absolute gain in the pair, or zero when no discrepancy was recorded.
+    replay_evaluations : int
+        Number of requests made to score the successive saved choices.
+    """
+
     selection_order: tuple
     check_evaluations: int
     checking_seconds: float
@@ -337,40 +417,53 @@ def greedy_local(
     on_choice=None,
     should_stop=None,
 ) -> LocalGreedyResult:
-    """Keep gains and refresh only the evaluator hook's affected actions.
+    """Choose greedily while reusing gains for unaffected choices.
 
-    Objectives are compared as 64-bit floats.
-    Exact ties use sorted action order. Near ties involving retained gains
-    are scored again. Without an affected-actions hook all gains are refreshed.
-    Evaluations count ordinary score requests including the empty plan. The
-    evaluation allowance returns the best measured plan. Checking retained
-    gains counts separately and never changes a choice.
+    The scorer can identify which choices need fresh gains. Without that hook
+    the solver refreshes all gains. It rescores close contenders to resolve
+    rounding and uses sorted choice order for exact ties.
 
-    on_choice receives a detached JSON-compatible state after every new choice.
-    To continue on the same problem and recipe, pass that state to a new call.
-    The checkpoint checks the landscape, unit cells, fractions and attributes,
-    interventions, eligibility, costs, budget, action limit and protection
-    threshold. It checks objective terms or targets in order, including the
-    values and number types of weights, scales and targets. It checks the
-    evaluator type and portable public settings, plus the habitat evaluator's
-    amounts, features and initially protected units. The caller must supply
-    the same problem for inputs beyond those checks, including private
-    evaluator state and settings whose objects have no plain value.
-    When settings changed since construction, the ordinary empty-plan score
-    checks the saved baseline before replay.
-    Each saved choice is rescored in order, counted in replay_evaluations.
-    should_stop is polled before every score. A true answer returns the prefix
-    completed in this invocation, including any choices already replayed.
-    An interruption during replay leaves the supplied state available for retry.
+    Parameters
+    ----------
+    problem : Problem
+        Problem supplying the choices, objective and scorer.
+    singleton_scores : SingletonScores or None
+        Optional first-step measurements from this problem under its current
+        settings. Supply these only when starting without saved state.
+    check_gains : bool
+        Rescore retained gains for comparison. These requests are counted
+        separately and do not select a choice.
+    max_evaluations : int or None
+        Positive limit on ordinary score requests, including the empty plan
+        and cache hits. The default allows unlimited requests.
+    state : dict or None
+        Saved state from `on_choice` or `state_from_singletons`. Each saved
+        choice is replayed in order. Supply the same inputs and recipe,
+        including any private scorer state that the checkpoint cannot check.
+    on_choice : callable or None
+        Function receiving a detached JSON-compatible state after each new
+        choice. Checkpoints require a single scorer and an identifiable
+        objective.
+    should_stop : callable or None
+        Function polled before each score request. A true value stops the
+        search with the prefix reached so far, including replayed choices.
 
-    Replay gives the same choices in order and the same objective to 1e-12
-    relative when each score was made from the preceding plan. This includes
-    scores from score_singletons when evaluator settings have stayed the same
-    since problem construction. A search uses the winning singleton score it
-    is handed. If the caller supplies full evaluations or scores made after
-    a settings change, replay by local update can differ in the last digits
-    of the indicators. The difference can break a tie or grow in relative
-    terms when the objective subtracts nearly equal values.
+    Returns
+    -------
+    LocalGreedyResult
+        The completed plan, the prefix reached on a stop request, or the
+        best measured plan on exhausting the allowance. Checks and replay
+        have separate counts. When each saved score was measured from its
+        preceding plan, replay reproduces the choice order and the objective
+        to a relative tolerance of 1e-12. Full one-choice measurements or
+        scores from changed settings can round differently on replay,
+        changing a near tie or the relative error in a small difference.
+
+    Raises
+    ------
+    ValueError
+        The supplied one-choice scores do not match the problem, settings or
+        candidates, or saved state and one-choice scores are supplied together.
     """
     candidates = tuple(sorted(problem.available_actions(Plan())))
     if singleton_scores is not None and (

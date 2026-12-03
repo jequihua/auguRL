@@ -1,0 +1,58 @@
+{
+  "figure": "pairs-add-up",
+  "source": "package",
+  "labels": [
+    "A",
+    "B",
+    "3",
+    "2",
+    "3.6755",
+    "0.338"
+  ],
+  "cutoff": 0.001,
+  "before": {
+    "patches": [
+      {
+        "label": "A",
+        "column": 0,
+        "row": 5
+      },
+      {
+        "label": "B",
+        "column": 11,
+        "row": 6
+      }
+    ],
+    "links": [],
+    "n": 2.0
+  },
+  "after": {
+    "patches": [
+      {
+        "label": "A",
+        "column": 0,
+        "row": 5
+      },
+      {
+        "label": "3",
+        "column": 10,
+        "row": 5
+      },
+      {
+        "label": "B",
+        "column": 11,
+        "row": 6
+      }
+    ],
+    "links": [
+      {
+        "patches": [
+          "3",
+          "B"
+        ],
+        "probability": 0.338
+      }
+    ],
+    "n": 3.6755
+  }
+}

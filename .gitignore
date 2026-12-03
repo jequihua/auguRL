@@ -11,6 +11,10 @@ build/
 dist/
 *.egg-info/
 
+# The built documentation site and the cache of its builder
+/site/
+/.cache/
+
 # Training and judging output
 runs/
 

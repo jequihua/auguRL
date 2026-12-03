@@ -11,7 +11,7 @@ import yaml
 from augurl import __version__
 from augurl.__main__ import main
 from augurl.io.synthetic import write_synthetic_case
-from augurl.rl import case_training
+from augurl.rl import case_training, run_training
 from augurl.rl.case_judging import _published_checkpoint
 from augurl.rl.case_settings import CaseTrainingSettings
 
@@ -49,11 +49,11 @@ def completed(tmp_path, monkeypatch, request):
     algorithm.get_module.return_value.save_to_path.side_effect = save
     session = MagicMock()
     session.return_value.__enter__.return_value = algorithm
-    monkeypatch.setattr(case_training, "ppo_session", session)
+    monkeypatch.setattr(run_training, "ppo_session", session)
     monkeypatch.setattr(case_training, "prepare_case", prepare)
-    monkeypatch.setattr(case_training, "library_versions", lambda: {})
+    monkeypatch.setattr(run_training, "library_versions", lambda: {})
     monkeypatch.setattr(
-        case_training,
+        run_training,
         "iteration_record",
         lambda result, iteration, seconds: {
             "iteration": iteration,
@@ -65,6 +65,109 @@ def completed(tmp_path, monkeypatch, request):
     )
     summary = case_training.train_case(settings)
     return settings, summary, algorithm
+
+
+@pytest.fixture
+def refused_without_gains(completed):
+    settings, _, algorithm = completed
+    folder = settings.run_folder
+    (folder / "first_gains.json").unlink()
+    summary_path = folder / "summary.json"
+    before = summary_path.read_bytes()
+    with pytest.raises(ValueError) as error:
+        case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    return error.value, before, summary_path, algorithm
+
+
+def test_continuation_requires_saved_first_gains(refused_without_gains):
+    error, _, _, _ = refused_without_gains
+    assert str(error) == "cannot continue: first_gains.json is missing from the run folder"
+
+
+def test_missing_first_gains_preserves_summary(refused_without_gains):
+    _, before, summary_path, _ = refused_without_gains
+    assert summary_path.read_bytes() == before
+
+
+def test_missing_first_gains_prevents_training(refused_without_gains):
+    _, _, _, algorithm = refused_without_gains
+    algorithm.train.assert_called_once()
+
+
+@pytest.fixture
+def failed_preparation(tmp_path, monkeypatch):
+    settings = CaseTrainingSettings(
+        case_folder=tmp_path / "case", run_folder=tmp_path / "run", budget=2, distance=6, iterations=1, hours=1
+    )
+
+    def prepare(current, *, reuse_gains):
+        if not reuse_gains:
+            (current.run_folder / "first_gains.json").write_bytes(b"{}")
+        return lambda: None, None
+
+    prepare_case = MagicMock(wraps=prepare, side_effect=FileNotFoundError("missing case input"))
+    monkeypatch.setattr(case_training, "prepare_case", prepare_case)
+    monkeypatch.setattr(run_training, "library_versions", lambda: {})
+    monkeypatch.setattr(run_training, "ppo_session", MagicMock())
+    monkeypatch.setattr(
+        run_training,
+        "iteration_record",
+        lambda result, iteration, seconds: {
+            "iteration": iteration,
+            "episodes": iteration,
+            "dropped_episodes": 0,
+            "rllib_worker_answers_dropped_lifetime": 0,
+        },
+    )
+    with pytest.raises(FileNotFoundError, match="missing case input"):
+        case_training.train_case(settings)
+    assert json.loads((settings.run_folder / "summary.json").read_bytes())["iterations"] == 0
+    assert not (settings.run_folder / "first_gains.json").exists()
+    prepare_case.reset_mock(side_effect=True)
+    return settings, prepare_case
+
+
+@pytest.mark.parametrize("missing_counts", [False, True])
+def test_retry_prepares_case_and_finishes_first_iteration(failed_preparation, missing_counts):
+    settings, prepare_case = failed_preparation
+    if missing_counts:
+        path = settings.run_folder / "summary.json"
+        summary = json.loads(path.read_bytes())
+        for key in ("scores_first_gains", "scores_best_policy", "scores_empty_plan", "scores_total"):
+            del summary[key]
+        path.write_text(json.dumps(summary))
+
+    resumed = case_training.train_case(settings, continue_run=True)
+    prepare_case.assert_called_once_with(settings, reuse_gains=False)
+    assert resumed["iterations"] == 1
+    assert [launch["status"] for launch in resumed["launches"]] == ["failed", "finished"]
+
+
+def test_continuation_after_retry_reuses_saved_gains(failed_preparation):
+    settings, prepare_case = failed_preparation
+    case_training.train_case(settings, continue_run=True)
+    prepare_case.reset_mock()
+    extended = settings.model_copy(update={"iterations": 2})
+    resumed = case_training.train_case(extended, continue_run=True)
+    prepare_case.assert_called_once_with(extended, reuse_gains=True)
+    assert resumed["iterations"] == 2
+
+
+@pytest.mark.parametrize(
+    "changes, options, error_type, message",
+    [
+        ({}, {}, FileExistsError, "run_folder must be new or empty: {folder}"),
+        ({"budget": 3}, {"continue_run": True}, ValueError, "cannot change budget when continuing a run"),
+    ],
+)
+def test_refused_retry_preserves_failed_summary(failed_preparation, changes, options, error_type, message):
+    settings, _ = failed_preparation
+    path = settings.run_folder / "summary.json"
+    before = path.read_bytes()
+    with pytest.raises(error_type) as error:
+        case_training.train_case(settings.model_copy(update=changes), **options)
+    assert str(error.value) == message.format(folder=settings.run_folder)
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -130,6 +233,43 @@ def test_run_persists_graphab_settings(completed, link_set, max_cost, threshold)
     assert saved["graphab_threshold"] == threshold
 
 
+@pytest.mark.parametrize("completed", [dict(graphab_jar="first.jar", java="first-java")], indirect=True)
+def test_continuation_can_change_tools_without_recording_them(completed, tmp_path):
+    settings, _, algorithm = completed
+    path = settings.run_folder / "settings.json"
+    original = path.read_bytes()
+    updated = settings.model_copy(
+        update={"iterations": 2, "graphab_jar": tmp_path / "second.jar", "java": "second-java"}
+    )
+    summary = case_training.train_case(updated, continue_run=True)
+    assert algorithm.train.call_count == 2
+    assert path.read_bytes() == original
+    launch = summary["launches"][1]["settings"]
+    assert "graphab_jar" not in launch
+    assert "java" not in launch
+
+
+@pytest.mark.parametrize("completed", [{"gamma": 0.9}], indirect=True)
+def test_continuation_refuses_a_changed_discount(completed):
+    settings, _, algorithm = completed
+    saved = json.loads((settings.run_folder / "settings.json").read_bytes())
+    assert saved["gamma"] == 0.9
+    with pytest.raises(ValueError) as error:
+        case_training.train_case(settings.model_copy(update={"gamma": 1.0}), continue_run=True)
+    assert str(error.value) == "cannot change gamma when continuing a run"
+    algorithm.train.assert_called_once()
+
+
+def test_run_saved_before_discount_setting_continues(completed):
+    settings, _, algorithm = completed
+    path = settings.run_folder / "settings.json"
+    path.write_text(settings.model_dump_json(exclude={"gamma"}))
+    resumed = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    assert run_training.ppo_session.call_args.args[0].gamma == 1.0
+    assert resumed["iterations"] == 2
+    assert algorithm.train.call_count == 2
+
+
 def test_run_saved_before_patch_and_link_settings_continues(completed):
     settings, _, algorithm = completed
     path = settings.run_folder / "settings.json"
@@ -163,7 +303,7 @@ def test_partial_iteration_is_ignored_on_continuation(completed):
     assert resumed["launches"][0]["status"] == "interrupted"
     assert resumed["launches"][1]["status"] == "finished"
     assert resumed["checkpoint"] != orphan.relative_to(folder).as_posix()
-    with pytest.raises(ValueError, match="differs from the policy published"):
+    with pytest.raises(ValueError, match="^checkpoint differs from the policy saved for that iteration$"):
         _published_checkpoint(folder, orphan)
     assert _published_checkpoint(folder, None) == folder / resumed["checkpoint"]
     assert (folder / resumed["state_checkpoint"] / "saved").is_file()
@@ -192,8 +332,8 @@ def test_continuation_reconstructs_missing_counts_from_committed_records(complet
     (records / "0003.json").write_text(
         json.dumps({"scores": 90, "scores_empty_plan": 10, "preferred_plan": {"objective": 0.9}})
     )
-    make_record = case_training.iteration_record
-    monkeypatch.setattr(case_training, "iteration_record", lambda *args: dict(make_record(*args), scores=4))
+    make_record = run_training.iteration_record
+    monkeypatch.setattr(run_training, "iteration_record", lambda *args: dict(make_record(*args), scores=4))
 
     resumed = case_training.train_case(settings.model_copy(update={"iterations": 3}), continue_run=True)
     assert resumed["iterations"] == 3
@@ -219,9 +359,9 @@ def test_continuation_preserves_total_saved_before_empty_plan_counts(completed, 
     summary["scores_total"] = 6
     (folder / "summary.json").write_text(json.dumps(summary))
 
-    make_record = case_training.iteration_record
+    make_record = run_training.iteration_record
     monkeypatch.setattr(
-        case_training, "iteration_record", lambda *args: dict(make_record(*args), scores=3, scores_empty_plan=1)
+        run_training, "iteration_record", lambda *args: dict(make_record(*args), scores=3, scores_empty_plan=1)
     )
     resumed = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
     assert resumed["scores_empty_plan"] == 2
@@ -262,7 +402,8 @@ def test_best_survives_lower_and_tied_scores_and_a_launch_with_scoring_off(compl
 
 
 @pytest.mark.parametrize("source", ["model", "yaml"])
-def test_continuation_adds_workers_at_maximum_run_seed(completed, source, tmp_path):
+def test_continuation_adds_workers_at_maximum_run_seed(completed, source, tmp_path, monkeypatch):
+    monkeypatch.setattr("augurl.io.config.available_processors", lambda: 2)
     settings, _, algorithm = completed
     updated = CaseTrainingSettings(**dict(settings.model_dump(), iterations=2, num_env_runners=1))
     if source == "yaml":
@@ -273,13 +414,14 @@ def test_continuation_adds_workers_at_maximum_run_seed(completed, source, tmp_pa
     assert summary["iterations"] == 2
     assert summary["launches"][1]["status"] == "finished"
     assert algorithm.train.call_count == 2
-    first, second = [call.args[0] for call in case_training.ppo_session.call_args_list]
+    first, second = [call.args[0] for call in run_training.ppo_session.call_args_list]
     assert (first.seed, first.num_env_runners) == (2**32 - 1, 0)
-    assert (second.seed, second.num_env_runners) == (32, 1)
+    assert (second.seed, second.num_env_runners) == (8192, 1)
 
 
 @pytest.mark.parametrize("source", ["cli", "model"])
 def test_launch_history_preserves_both_requests(source, tmp_path, monkeypatch):
+    monkeypatch.setattr("augurl.io.config.available_processors", lambda: 3)
     folder = tmp_path / "run"
     case = write_synthetic_case(tmp_path / "case", size=5, seed=42)
     fixed = dict(case_folder=str(case), run_folder=str(folder), budget=2, distance=6)
@@ -331,7 +473,7 @@ def test_failed_launch_keeps_ray_directory_after_retry(completed, monkeypatch, t
         on_runtime_error(retained)
         raise RuntimeError("worker failed")
 
-    monkeypatch.setattr(case_training, "ppo_session", failed_session)
+    monkeypatch.setattr(run_training, "ppo_session", failed_session)
     with pytest.raises(RuntimeError, match="worker failed"):
         case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
     path = settings.run_folder / "summary.json"

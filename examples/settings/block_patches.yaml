@@ -1,0 +1,11 @@
+case_folder: my_case
+run_folder: runs/blocks
+budget: 1
+distance: 15
+probability: 0.5
+cutoff: 0
+patches: block
+block_size: 5
+# min_patch_area: 0.05    # hectares; omit to keep all patches
+iterations: 1
+hours: 1

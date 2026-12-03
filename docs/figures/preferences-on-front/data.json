@@ -1,0 +1,106 @@
+{
+  "figure": "preferences-on-front",
+  "source": "package",
+  "labels": [
+    "A",
+    "B",
+    "0",
+    "4",
+    "8",
+    "12",
+    "16",
+    "20",
+    "24",
+    "28",
+    "(22, 17)",
+    "(18, 19)",
+    "(14, 24)",
+    "2 : 1",
+    "(20, 20)",
+    "B \u2265 20"
+  ],
+  "aims": [
+    "A",
+    "B"
+  ],
+  "front": [
+    {
+      "outcome": [
+        14.0,
+        24.0
+      ],
+      "supported": true
+    },
+    {
+      "outcome": [
+        18.0,
+        19.0
+      ],
+      "supported": false
+    },
+    {
+      "outcome": [
+        22.0,
+        17.0
+      ],
+      "supported": true
+    },
+    {
+      "outcome": [
+        23.0,
+        10.0
+      ],
+      "supported": false
+    },
+    {
+      "outcome": [
+        26.0,
+        8.0
+      ],
+      "supported": true
+    },
+    {
+      "outcome": [
+        28.0,
+        3.0
+      ],
+      "supported": true
+    }
+  ],
+  "low": [
+    0.0,
+    0.0
+  ],
+  "high": [
+    28.0,
+    24.0
+  ],
+  "weights": {
+    "values": [
+      2.0,
+      1.0
+    ],
+    "picked": [
+      22.0,
+      17.0
+    ]
+  },
+  "aspiration": {
+    "levels": [
+      20.0,
+      20.0
+    ],
+    "picked": [
+      18.0,
+      19.0
+    ]
+  },
+  "floor": {
+    "aim": "B",
+    "level": 20.0,
+    "picked": [
+      14.0,
+      24.0
+    ]
+  }
+}

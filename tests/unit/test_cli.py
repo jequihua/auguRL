@@ -74,6 +74,24 @@ def test_judge_cli_reports_failure_on_one_line(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().err.splitlines() == ["augurl: invalid checkpoint missing policy"]
 
 
+@pytest.mark.parametrize("name_missing_tools", [False, True])
+def test_agree_refuses_graphab_training_scorer(tmp_path, capsys, name_missing_tools):
+    config = tmp_path / "settings.yaml"
+    config.write_text(
+        "case_folder: case\nrun_folder: run\nbudget: 2\ndistance: 5\nhours: 1\niterations: 1\nproducer: graphab\n"
+    )
+    output = tmp_path / "result.json"
+    args = ["agree", str(config), "--output", str(output)]
+    if name_missing_tools:
+        args.extend(["--graphab-jar", str(tmp_path / "missing.jar"), "--java", str(tmp_path / "missing-java")])
+    assert main(args) == 1
+    assert (
+        capsys.readouterr().err
+        == "augurl: producer graphab would compare Graphab with itself: choose another training scorer\n"
+    )
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "have_jar, have_java, message",
     [

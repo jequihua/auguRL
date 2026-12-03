@@ -1,0 +1,15 @@
+Anchors: (0.0, 0.0) (10.0, 10.0)
+Preference               Parcel 0 Parcel 1 Parcel 2
+Weights 0.45, 0.55           0.45      0.4     0.55
+Weights 3, 1                 0.75      0.4     0.25
+Aspire to 10, 10            -1.05    -0.66    -1.05
+Floor A at 4.2, then B          0     -9.8    -13.2
+Floor A at 4, then B            0      0.4      -13
+Aspiration choice: [('protect', 1)]
+Front: [('protect', 0)] (10.0, 0.0)
+Front: [('protect', 1)] (4.0, 4.0)
+Front: [('protect', 2)] (0.0, 10.0)
+Reached share: 0.666667
+Aspiration regret: 0.39
+Archived plans: 4
+Archived front: 3

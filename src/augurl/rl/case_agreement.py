@@ -41,14 +41,51 @@ def _statistics(training, graphab):
 
 
 def agree_case(settings_path, output, *, plans=30, graphab_jar=None, java=None):
-    """Score seeded random plans and publish their rank agreement to a new JSON file."""
+    """Compare how the training scorer and Graphab rank random restoration plans.
+
+    Parameters
+    ----------
+    settings_path : str or Path
+        Case settings file specifying the case, training scorer, Graphab
+        recipe and initial seed. A trained policy is unnecessary.
+    output : str or Path
+        New JSON file for the result, in an existing directory.
+    plans : int
+        Number of complete random plans, at least three. Plan seeds start
+        at the run seed and increase by one.
+    graphab_jar : str or Path or None
+        Replacement for `graphab_jar` in the case settings. A relative path
+        starts at the working directory.
+    java : str or None
+        Replacement for `java` in the case settings. A bare name stays a
+        command, and a relative path starts at the working directory.
+
+    Returns
+    -------
+    dict
+        The plan choices and PC scores under both recipes, Spearman rank
+        correlation, and whether both scorers pick the same unique best
+        plan. `one_exchange` gives the drop from perfect correlation for
+        swapping two adjacent ranks without ties.
+
+    Raises
+    ------
+    ValueError
+        The plan count is invalid, the training scorer is Graphab, Java
+        or the JAR is unavailable, or all plans have the same PC under
+        either scorer.
+    FileExistsError
+        The output path already exists.
+    """
     if type(plans) is not int or plans < 3:
         raise ValueError("--plans must be an integer of at least 3")
     output = Path(output)
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"output already exists: {output}")
-    settings = CaseTrainingSettings.from_yaml(settings_path)
-    jar, command = case_graphab_tools(settings, graphab_jar, java)
+    settings = CaseTrainingSettings.from_yaml(settings_path, graphab_jar=graphab_jar, java=java)
+    if settings.producer == "graphab":
+        raise ValueError("producer graphab would compare Graphab with itself: choose another training scorer")
+    jar, command = case_graphab_tools(settings)
     missing = [message for tool, message in ((jar, "Graphab JAR missing"), (command, "Java missing")) if tool is None]
     if missing:
         raise ValueError(", ".join(missing))

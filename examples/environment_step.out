@@ -1,0 +1,10 @@
+raster (3, 1, 3)
+global (3,)
+action_mask (3,)
+unit_valid_mask (3,)
+Starting mask [1, 1, 1]
+Reward for clearing the middle tile 0.428571
+Mask after clearing it [1, 0, 1]
+Sum of both rewards 0.142857
+Plan gain divided by the scale 0.142857
+Equal to nine decimal places? True

@@ -11,6 +11,15 @@ Action = tuple[str, int]
 
 @dataclass(frozen=True)
 class Plan:
+    """An immutable set of choices.
+
+    Parameters
+    ----------
+    choices : Iterable[tuple[str, int]], optional
+        Pairs of intervention name and nonnegative unit ID. The empty
+        iterable gives the empty plan. Repeated pairs count once.
+    """
+
     choices: frozenset[Action] = frozenset()
 
     if TYPE_CHECKING:
@@ -29,5 +38,17 @@ class Plan:
         object.__setattr__(self, "choices", frozenset(choices))
 
     def add(self, action: Action) -> "Plan":
-        """Return the union; use apply_action to check eligibility and budgets."""
+        """Return a plan that includes the given choice.
+
+        Parameters
+        ----------
+        action : tuple[str, int]
+            Intervention name and nonnegative unit ID to include.
+
+        Returns
+        -------
+        Plan
+            A new plan with the union of the choices. Use `apply_action`
+            when the choice must also be eligible and affordable.
+        """
         return Plan(self.choices | Plan((action,)).choices)

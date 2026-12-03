@@ -1,0 +1,86 @@
+# Settings File
+
+The case training settings form a YAML mapping. The package refuses
+unknown settings and requires finite numbers.
+
+## The Case and the Plan
+
+Relative paths in the settings start at the folder containing the YAML file.
+
+| Name | Default | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `case_folder` | `required` | Folder path | Folder with the habitat and resistance rasters and the candidate polygons. |
+| `run_folder` | `required` | Folder path | [Run folder](../concepts/run-folder.md) for settings, checkpoints and results. A first launch needs a new or empty folder. On the command line, `train` can supply this path with `--run-folder`. |
+| `budget` | `required` | Positive integer | Maximum number of candidate polygons in a plan. |
+
+## Connectivity
+
+The Python scorer and Graphab share the dispersal distance, probability
+and patch settings.
+
+| Name | Default | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `distance` | `required` | Positive number | Dispersal distance in cost units. |
+| `probability` | `0.01` | Number greater than zero and less than one | Dispersal probability at `distance`. |
+| `cutoff` | `0.001` | Number from zero up to but excluding one | Minimum dispersal probability the Python scorer retains. Zero keeps all patch pairs. |
+| `patches` | `pixel` | `pixel`, `block` | One patch per habitat cell or one per connected group of habitat cells within a grid square. |
+| `block_size` | `null` | Positive integer for `block`, `null` for `pixel` | Side length of a grid square, in cells. |
+| `min_patch_area` | `null` | Positive number or `null` for `block`, only `null` for `pixel` | Minimum area of a block patch in hectares. With `null`, retain all areas. |
+
+## Graphab
+
+Graphab uses the same link settings for training and comparison. In
+`train`, `judge` and `agree`, the options `--graphab-jar` and `--java`
+replace the corresponding tool settings for the comparison and for a
+Graphab training scorer, even if the tool is missing at the supplied path.
+
+| Name | Default | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `graphab_link_set` | `planar` | `planar`, `complete` | Build links between neighbouring patches or between all pairs. |
+| `graphab_max_cost` | `300.0` | Positive number or `none` | Largest link cost, in cost units, when building the link set. Write the word `none` for no limit. The settings reject `null`. |
+| `graphab_threshold` | `distance` | Positive number, `distance` or `none` | Largest link cost in the graph, in cost units. Use `distance` for the dispersal distance or write the word `none` to keep the entire link set. The settings reject `null`. |
+| `graphab_jar` | `null` | File path or `null` | Graphab JAR. With `null`, use `AUGURL_GRAPHAB_JAR`. The value may differ between launches of one run. |
+| `java` | `null` | Command name, executable path or `null` | A bare name such as `java.exe` is a command. Use `./java.exe` to name a file beside the settings. With `null`, use `AUGURL_JAVA`, then look for `java` on `PATH`. The value may differ between launches of one run. |
+| `require_graphab` | `false` | `true`, `false` | Require both comparison tools. `train` checks them before training and `judge` before judging. A Graphab training scorer always needs the tools. |
+
+## The Training
+
+These settings govern policy updates, rewards and the information the policy sees.
+
+| Name | Default | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `train_batch_size` | `4000` | Positive integer | Target number of sampled steps per training iteration. |
+| `lr` | `0.0005` | Positive number | Learning rate for policy updates. |
+| `gamma` | `1.0` | Number above `0` and at most `1` | Weight the learner gives a reward one step later. |
+| `num_epochs` | `6` | Positive integer | Number of passes over a training batch. |
+| `minibatch_size` | `500` | Positive integer up to `train_batch_size` | Steps in each learner minibatch. |
+| `hidden` | `32` | Positive integer | Width of the policy's hidden layers. |
+| `max_drop_fraction` | `0.05` | Number from zero to `0.05` inclusive | The trainer stops if the share of completed episodes it dropped after scoring failures exceeds this fraction. |
+| `scoring` | `every_step` | `every_step`, `end_only` | Score each choice or score only the complete plan and give zero reward on earlier steps. |
+| `reward_scale` | `initial_objective` | `initial_objective` for a positive empty-plan objective, `static` for any case | Scale rewards by the empty-plan objective or by the problem's fixed scale, respectively. |
+| `seed` | `42` | Integer from `0` to `4294967295` inclusive | Run seed. On the first launch, the seed plus `num_env_runners` must also fit in this range. |
+| `feature_groups` | `[geometry, surroundings, plan_surroundings, first_gain]` | List drawn from `plan`, `geometry`, `surroundings`, `plan_surroundings`, `first_gain`, `attributes`. Both surroundings groups require a scorer with an eight-neighbour connectivity recipe. Use `first_gain` only when the empty-plan objective is nonzero. | Candidate features for the policy. Plan features are always present, even with `[]`. The `attributes` group adds numeric candidate attributes. Without `first_gain`, a new run skips scoring candidates on their own. |
+
+## The Launch
+
+These six settings may change when you continue a run. Of the other
+settings, only `graphab_jar` and `java` may change.
+
+| Name | Default | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `num_env_runners` | `0` | Integer from `0` to `4096` inclusive or `auto` | Number of sampling workers. With zero, the main process samples. `auto` uses one worker fewer than the processors available to the process, up to 4096 workers. Before training starts, the trainer refuses a number that leaves no processor for the main process. |
+| `sample_timeout_s` | `1800.0` | Number from `1` to `604800` inclusive | Maximum wait for a remote sampling worker, in seconds. |
+| `log_level` | `ERROR` | `DEBUG`, `INFO`, `WARN`, `WARNING`, `ERROR`, `CRITICAL` | RLlib logging level. |
+| `iterations` | `required` | Positive integer | Total target number of finished iterations across all launches. |
+| `best_policy_every` | `null` | Positive integer or `null` | Interval in iterations between scores of the preferred plan to find the best policy. With `null`, skip these checks. |
+| `hours` | `required` | Positive number | Wall-clock allowance in hours for this launch. |
+
+## The Scorer
+
+The package uses the training scorer for first gains, training episodes
+and the training side of comparisons in `judge` and `agree`.
+
+| Name | Default | Allowed values | Meaning |
+| --- | --- | --- | --- |
+| `producer` | `reference` | `reference`, `graphab` or an external class named as `package.module:Name` | Use the Python scorer, Graphab or a [scorer of your own](../guides/scorer.md) that supplies `PC` and is importable by every scoring process. |
+| `producer_options` | `{}` | Mapping with string keys and finite JSON values | Keyword arguments for the external scorer's constructor. The two built-in scorers require an empty mapping. |

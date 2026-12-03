@@ -12,11 +12,20 @@ from augurl.problem import Problem, Score
 
 @dataclass(frozen=True)
 class SolveResult:
-    """Evaluations count Problem.score calls, including hits in its cache.
+    """A solver's returned plan, score and computational cost.
 
-    Time also covers this invocation only, not construction of the problem.
-    The caller retains ownership of the problem and closes its evaluator.
-    All solvers accept a positive max_evaluations or None for unlimited calls.
+    The caller owns the problem and closes its scorer after use.
+
+    Attributes
+    ----------
+    plan : Plan
+        Choices in the returned plan.
+    score : Score
+        Measured signals, state and objective for that plan.
+    evaluations : int
+        Ordinary score requests counted by the solver, including cache hits.
+    seconds : float
+        Elapsed solver time in seconds.
     """
 
     plan: Plan
@@ -64,7 +73,23 @@ class Search:
 
 
 def random_plan(problem: Problem, seed: int = 42, *, max_evaluations: int | None = None) -> SolveResult:
-    """Choose uniformly among available actions until none remain; score once."""
+    """Draw one available choice at a time and score the completed plan.
+
+    Parameters
+    ----------
+    problem : Problem
+        Problem that determines available choices and scores the final plan.
+    seed : int
+        Seed for uniform draws from the sorted available choices.
+    max_evaluations : int or None
+        Positive score-request allowance or no limit. This solver needs one.
+
+    Returns
+    -------
+    SolveResult
+        The completed plan and its score, including the empty plan when
+        no choice is available.
+    """
     search = Search(problem, max_evaluations)
     rng = random.Random(seed)
     plan = Plan()
@@ -75,23 +100,56 @@ def random_plan(problem: Problem, seed: int = 42, *, max_evaluations: int | None
 
 
 def greedy(problem: Problem, *, max_evaluations: int | None = None) -> SolveResult:
-    """Take the largest immediate gain, including when all gains are nonpositive.
+    """Choose the largest immediate objective gain at each step.
 
-    Exact ties go to the lexicographically smallest (intervention name, unit ID).
-    A positive allowance counts score requests, including the empty plan and
-    cache hits; None is unlimited. Exhaustion returns the best plan evaluated,
-    even if it is a candidate from an unfinished step or a partial plan.
+    The solver takes a choice even when every gain is zero or negative.
+    Exact ties go to the first choice in intervention-name and unit-ID order.
+
+    Parameters
+    ----------
+    problem : Problem
+        Problem that supplies the choices, feasibility rules and objective.
+    max_evaluations : int or None
+        Positive limit on score requests, including the empty plan and
+        cache hits. The default allows unlimited requests.
+
+    Returns
+    -------
+    SolveResult
+        The completed plan if the allowance remains, or the best plan
+        measured when the allowance is exhausted. This can be a partial
+        plan or a candidate from an unfinished step.
     """
     return _greedy(problem, max_evaluations, account=None)
 
 
 def greedy_gain_per_cost(problem: Problem, account: str, *, max_evaluations: int | None = None) -> SolveResult:
-    """Greedy marginal objective gain divided by a named account's charge.
+    """Choose the largest marginal objective gain per unit of account charge.
 
-    Positive free gains precede every paid action. Zero free gains rank as zero,
-    negative free gains as minus infinity. Exact ties use the lexicographically
-    smallest (intervention, unit ID), including ties between positive free gains.
-    Other accounts still constrain availability. Allowances work as in greedy.
+    Positive gains at zero charge rank first and tie with one another.
+    At zero charge a zero gain ranks as zero and a loss as minus infinity.
+    Exact ties go to the first choice in intervention-name and unit-ID order.
+
+    Parameters
+    ----------
+    problem : Problem
+        Planning problem. All its accounts constrain which choices are available.
+    account : str
+        Budget account whose charge divides the gain for a paid choice.
+    max_evaluations : int or None
+        Positive limit on score requests, including the empty plan and
+        cache hits. The default allows unlimited requests.
+
+    Returns
+    -------
+    SolveResult
+        The completed plan if the allowance remains, or the best measured
+        plan if the allowance is exhausted.
+
+    Raises
+    ------
+    ValueError
+        The account is absent from the budget or the allowance is invalid.
     """
     if account not in problem.budget.limits:
         raise ValueError(f"unknown cost account: {account!r}")
@@ -124,12 +182,29 @@ def _greedy(problem, max_evaluations, account):
 
 
 def local_search(problem: Problem, plan: Plan, seed: int = 42, *, max_evaluations: int | None = None) -> SolveResult:
-    """Improve a given plan by feasible additions or one-for-one unit swaps.
+    """Improve a starting plan by adding a choice or swapping one unit.
 
-    Sorted removals and available actions are shuffled with the local seeded
-    RNG. The first strictly improving neighbour is accepted, then search
-    restarts. Equal scores never move. Stop at a local optimum or the shared
-    score-request allowance; the starting plan costs one evaluation.
+    The solver tries neighbours in a seeded random order, accepts the first
+    strict increase in objective and starts searching again from that plan.
+
+    Parameters
+    ----------
+    problem : Problem
+        Problem that determines feasible choices and scores the neighbours.
+    plan : Plan
+        Feasible starting plan. A new choice must use a unit absent from
+        the current plan, including when another unit is removed.
+    seed : int
+        Seed for shuffling removals and candidate additions.
+    max_evaluations : int or None
+        Positive limit on score requests, counting the starting plan and
+        cache hits. The default allows unlimited requests.
+
+    Returns
+    -------
+    SolveResult
+        The best plan found when no neighbour improves the objective or
+        the allowance is exhausted.
     """
     search = Search(problem, max_evaluations)
     current = search.score(plan)

@@ -57,7 +57,15 @@ DISTANCE_BLOCK_SIZE = 20_000_000
 
 @dataclass(frozen=True)
 class Kernel:
-    """Dispersal kernel: probability p at cost distance d, exponential in between (Graphab's `d=` and `p=`)."""
+    """The exponential relationship between a cost distance and a dispersal probability.
+
+    Attributes
+    ----------
+    d : float
+        Positive distance in cost units at which the probability equals `p`.
+    p : float
+        Probability at distance `d`, strictly between zero and one.
+    """
 
     d: float
     p: float
@@ -68,10 +76,22 @@ class Kernel:
 
     @property
     def alpha(self) -> float:
+        """The exponential decay rate per cost unit, equal to `-log(p) / d`."""
         return -math.log(self.p) / self.d
 
     def reach(self, min_probability: float) -> float:
-        """Cost distance beyond which the probability falls below min_probability (infinite if 0)."""
+        """Find the greatest cost distance retained by a probability cutoff.
+
+        Parameters
+        ----------
+        min_probability : float
+            Minimum probability to retain, at least zero and below one.
+
+        Returns
+        -------
+        float
+            Distance in cost units at the cutoff, or infinity for a zero cutoff.
+        """
         if not 0 <= min_probability < 1:
             raise ValueError("min_probability must be in [0, 1)")
         return math.inf if min_probability == 0 else -math.log(min_probability) / self.alpha
@@ -79,6 +99,25 @@ class Kernel:
 
 @dataclass(frozen=True)
 class Connectivity:
+    """A connectivity measurement for one raster under a specified recipe.
+
+    Attributes
+    ----------
+    numerator : float
+        Sum of capacity products weighted by dispersal probability over ordered
+        pairs, including each patch paired with itself. The units are capacity squared.
+    domain_area : float
+        Area of the whole raster rectangle in squared cell-size units.
+    nodes : int
+        Number of cells with positive capacity after any minimum-area filter.
+    max_underestimate : float
+        Upper bound on the contribution omitted from the numerator by the cutoff.
+    seconds : float
+        Elapsed time in seconds for the measurement.
+    recipe : dict
+        Patch, kernel and other settings used for the measurement.
+    """
+
     numerator: float  # N
     domain_area: float  # A, in the square of the cell-size unit
     nodes: int  # cells with capacity > 0
@@ -88,10 +127,12 @@ class Connectivity:
 
     @property
     def pc(self) -> float:
+        """The probability of connectivity, the numerator divided by squared domain area."""
         return self.numerator / self.domain_area**2
 
     @property
     def ec(self) -> float:
+        """The equivalent connectivity, the square root of the numerator in capacity units."""
         return math.sqrt(self.numerator)
 
 
@@ -139,7 +180,47 @@ def connectivity(
     block_size: int | None = None,
     minarea: float | None = None,
 ) -> Connectivity:
-    """PC and EC of one landscape. Supply habitat and block_size together for block patches."""
+    """Calculate the connectivity of pixel or block patches on one raster.
+
+    Parameters
+    ----------
+    capacity : array_like
+        Two-dimensional array of finite, nonnegative capacities, usually habitat
+        area per cell. A barrier must have zero capacity.
+    resistance : array_like
+        Positive movement resistance on the same grid. Use `NaN` for barriers.
+    cell_size : float
+        Side length of a square cell, used to calculate the domain area. Use
+        metres when applying a minimum patch area in hectares.
+    kernel : Kernel
+        Exponential probability of dispersal with least-cost distance.
+    min_probability : float, optional
+        Minimum probability retained in the sum. Zero retains all pairs.
+    tile : int, optional
+        Side length in cells of a source tile for windowed pixel searches.
+        Use a positive integer.
+    habitat : array_like, optional
+        Habitat mask for block patches. It must include every cell with
+        positive capacity and exclude barriers. Supply it with `block_size`.
+    block_size : int, optional
+        Width and height of each block in cells. Touching habitat cells
+        within a block form a patch under eight-neighbour adjacency.
+    minarea : float, optional
+        Positive minimum area of a block patch in hectares. Smaller patches
+        lose their capacity and free internal travel.
+
+    Returns
+    -------
+    Connectivity
+        The numerator, domain area, cell count, cutoff bound, elapsed time and
+        recipe, with properties for PC and EC.
+
+    Raises
+    ------
+    ValueError
+        The recipe or grid is invalid, only one block input is supplied, or
+        a minimum patch area is given for pixel patches.
+    """
     t0 = time.perf_counter()
     recipe = ConnectivityRecipe(
         kernel.d,
@@ -181,11 +262,37 @@ def connectivity_change(
     min_probability: float = 0.0,
     tile: int = 32,
 ) -> float:
-    """N(after) - N(before).
+    """Calculate the change in the pixel-patch connectivity numerator.
 
-    With a cutoff, only cells within reach of a changed cell are searched, in both landscapes, so the
-    cost depends on the size of the change and the reach of the kernel, not on the size of the raster.
-    The value equals the difference of two full evaluations under the same cutoff.
+    Parameters
+    ----------
+    capacity_before : array_like
+        Finite, nonnegative capacity per cell on the starting grid.
+    resistance_before : array_like
+        Starting movement resistance on that grid. Use positive values for
+        traversable cells and `NaN` for barriers with zero capacity.
+    capacity_after : array_like
+        Updated capacities on the same grid, in the same units.
+    resistance_after : array_like
+        Updated resistance on the same grid, using the same barrier convention.
+    kernel : Kernel
+        Dispersal probability as a function of distance in cost units.
+    min_probability : float, optional
+        Minimum probability retained in both sums. Zero retains all pairs.
+    tile : int, optional
+        Positive source-tile side length in cells for a full pixel calculation.
+
+    Returns
+    -------
+    float
+        Numerator after the changes minus numerator before them, in squared
+        capacity units under the same cutoff.
+
+    Raises
+    ------
+    ValueError
+        The before and after grids differ in shape, or either capacity and
+        resistance pair is invalid.
     """
     cap_b, res_b = check_capacity_resistance(capacity_before, resistance_before)
     cap_a, res_a = check_capacity_resistance(capacity_after, resistance_after)
@@ -230,6 +337,8 @@ def connectivity_change_in_window(
 def change_window(changed, res_b, res_a, reach, cells):
     """Locate affected sources without performing either connectivity sum."""
     h, w = changed.shape
+    if cells >= max(h, w):
+        return _window_by_cost(changed, res_b, res_a, reach)
     rows, cols = np.nonzero(changed)
     # A pair can only change if both cells are within reach of a changed cell, and a path that short
     # stays within reach of its ends: a window of twice the reach around the change holds everything.
@@ -244,6 +353,19 @@ def change_window(changed, res_b, res_a, reach, cells):
     return win, near.reshape(changed[win].shape)
 
 
+def _window_by_cost(changed, res_b, res_a, reach):
+    """Crop to the cells reachable from a change on either resistance grid."""
+    seeds = np.flatnonzero(changed)
+    limit = influence_limit(reach, changed.size)
+    near = np.zeros(changed.shape, bool)
+    for res in (res_b, res_a):
+        distances = dijkstra(grid_graph(res), directed=False, indices=seeds, limit=limit, min_only=True)
+        near |= np.isfinite(distances).reshape(changed.shape)
+    rows, cols = np.nonzero(near)
+    win = (slice(rows.min(), rows.max() + 1), slice(cols.min(), cols.max() + 1))
+    return win, near[win]
+
+
 def changed_cells(cap_b, res_b, cap_a, res_a):
     """Changes of weight or cost, treating two barriers as equal."""
     return (cap_b != cap_a) | ~((res_b == res_a) | (np.isnan(res_b) & np.isnan(res_a)))
@@ -254,7 +376,8 @@ def influence_limit(reach, cell_count):
 
     A simple path has fewer than cell_count edges. While a partial sum stays below twice reach,
     a rounding error is at most one ulp of reach. Budget for the sums in both directions and
-    for joining two paths in the greedy bound. The score and the route count keep the exact cutoff.
+    for joining two paths in the greedy bound. The score and the block-patch route count keep the
+    exact cutoff; the pixel route counts every source that its search reaches.
     """
     allowance = 4 * cell_count * math.ulp(reach)
     return math.inf if allowance >= reach else math.nextafter(reach + allowance, math.inf)

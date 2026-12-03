@@ -1,0 +1,26 @@
+# Limits and Support
+
+## Platforms and Training
+
+| Subject | Limit or evidence |
+| --- | --- |
+| Python and Ray | The package has run with Python 3.11 and Ray 2.60 on Windows 11 and Ubuntu 26.04, using the CPU. It also allows Python 3.12, which has not been tried. |
+| Sampling workers | Training runs on one machine. The worker limit is the number of processors available to the process minus one, up to 4096 workers. On Windows the processor count is for the whole machine, even if the process is confined to fewer processors. The only test above sixteen workers trains with 17 on a machine with fewer processors. It checks that training finishes without measuring speed. With zero workers, the main process samples the episodes. |
+| Case and seed | The training command takes one restoration case and one seed per run. Use another run folder for a second seed. Use Python for designation problems and the other solvers. |
+| Training settings untried on real cases | Short tests on made-up cases exercise block patches, minimum patch area and periodic best-policy checks. No training on a real case has been run with any of those settings. |
+| Windows paths | A run-folder path longer than about 165 characters can put a checkpoint beyond the Windows path limit. On Windows, training stops before Ray starts if the system temporary folder's path is longer than 108 characters. Keep both paths short. |
+
+## Public Interfaces and Versions
+
+`python -m augurl --version` prints the installed version. While the
+major version is zero, interfaces can change between releases. The
+public interfaces are the [command line](cli.md), the [settings file](settings.md),
+the [case format](../guides/case-folder.md), the [run-folder format](run-folder.md), and the names listed in
+the [Python API](api/index.md). Changes to these interfaces are recorded
+in the [Change Log](changelog.md).
+
+A run folder is intended for continuation and judging with the version
+that created it or a later compatible version. Check the change log
+before opening it with a later release. For example, when continuing a
+`0.1.0` run with `0.2.0`, the new records count score requests from
+that point on. Earlier iterations have no such count.

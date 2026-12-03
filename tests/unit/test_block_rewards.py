@@ -1,6 +1,8 @@
 """Connectivity and episode returns on cell restorations with block patches."""
 
 from contextlib import closing
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -11,6 +13,7 @@ from augurl.families.connectivity.adapter import ReferenceEvaluator
 from augurl.families.connectivity.landscape import Restore, connectivity_landscape
 from augurl.families.connectivity.reference import block_patches
 from augurl.problem import Problem
+from augurl.rl import train
 from augurl.rl.env import AugurlEnv
 
 
@@ -40,6 +43,30 @@ def test_extending_one_of_two_block_patches():
         assert terminated
         assert env.score.indicators.values["N"] == pytest.approx(510_000, rel=1e-12, abs=0)
         assert earned == pytest.approx(0.275, rel=1e-12, abs=0)
+
+
+def test_episode_score_routes_and_scoring_seconds(monkeypatch):
+    habitat = np.array([[1, 0, 0, 1]], dtype=bool)
+    problem = block_problem(habitat, budget=2, block_size=2)
+    clock = Mock(side_effect=[0, 0.5, 2, 2.25, 4, 4.125, 8, 8.5])
+    monkeypatch.setattr(train, "time", SimpleNamespace(perf_counter=clock))
+    with closing(train.ProblemEnv({"problem_factory": lambda: problem, "scoring": "every_step"})) as env:
+        for scoring, failed, scores, seconds in (
+            ("every_step", False, 2, 0.75),
+            ("end_only", False, 1, 0.125),
+            ("end_only", True, 1, 0.5),
+        ):
+            env.reset(options={"scoring": scoring})
+            if failed:
+                monkeypatch.setattr(ReferenceEvaluator, "evaluate", Mock(side_effect=RuntimeError("scoring failed")))
+            _, _, terminated, truncated, _ = env.step(1)
+            assert not terminated and not truncated
+            _, _, terminated, truncated, info = env.step(2)
+            assert terminated == (not failed)
+            assert truncated == failed
+            assert info["scores"] == scores
+            assert info["score_routes"] == ({} if failed else {"reference": scores})
+            assert info["scoring_seconds"] == seconds
 
 
 @pytest.mark.parametrize("scoring", ["every_step", "end_only"])

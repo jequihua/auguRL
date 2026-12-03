@@ -23,48 +23,36 @@ class _PreparedRestoration:
 
 
 class RestorationFeatures:
-    """Cached restoration observations, callable as ``features(problem, score)``.
+    """A callable that produces per-unit and whole-problem restoration observations.
 
-    ``groups`` selects any of geometry, surroundings, plan_surroundings,
-    first_gain and attributes, in that fixed column order. Plan is always on:
-    selected and currently available are the first two columns. The global
-    vector is remaining selections / budget, then selected units / all units.
-    Zero budget and zero units give zero shares. Availability is the core's.
+    Call it with the problem and the score of the current plan. It returns
+    one row per unit and a global vector. Each row starts with whether the
+    unit is selected and whether it is available. The global vector holds
+    the fraction of selections remaining and the fraction of units selected.
+    A zero denominator gives a zero fraction.
 
-    Geometry is static: number of initially non-habitat cells with at least
-    half coverage, fraction of all footprint cells initially habitat, and mean
-    finite starting resistance of the cells newly made habitat (zero if none).
-    Surroundings counts initial habitat cells outside the unit's footprint.
-    Plan surroundings counts distinct cells newly made habitat by the current
-    plan in those same neighborhoods, so overlapping restored cells count once.
-
-    Neighborhoods use least-cost distance from any traversable footprint cell,
-    on the starting resistance grid, with the reference evaluator's eight
-    neighbors and diagonal factor. The three inclusive radii, in cost units,
-    are 1/4, 1/2 and 1 times min(kernel distance, cutoff reach): 25/50/100 for
-    the small squirrel recipe and 20/40/80 for compact Zurich (cutoff 0.001).
-    The largest never exceeds recipe reach. No map-distance conversion occurs.
-
-    ``neighborhood_metric="grid"`` is an explicit alternative for these feature
-    neighborhoods only. It uses unit resistance on every initially finite cell,
-    preserving barriers, eight neighbors and the diagonal factor. The same
-    numeric radii then mean raster steps, not connectivity cost units. The
-    default ``"starting_cost"`` retains the original neighborhood definition;
-    neither option changes the landscape or either evaluator's recipe.
-
-    First gain is (singleton objective - initial objective) / initial objective.
-    This group requires a nonzero initial objective; initially unavailable
-    units have zero gain. Each available singleton is scored once, through Problem,
-    with its initial score as predecessor. ``prepare(problem).evaluations``
-    exposes this count separately from the problem's existing initial score;
-    ``prepare(problem).distances`` exposes the radii. Preparation is cached by
-    problem identity, including when problem and callable are sent together
-    through Ray's cloudpickle. A new problem is prepared once in its runner.
-
-    Attributes are the caller's named numeric columns, in the supplied order,
-    unscaled, with none by default. All other counts and resistances are also
-    unscaled. No current indicators or objective enter an observation, so both
-    environment scoring schedules produce the same features for the same plan.
+    Parameters
+    ----------
+    groups : Sequence[str], optional
+        Groups to include after the two plan columns. Their column order is
+        `geometry`, `surroundings`, `plan_surroundings`, `first_gain` and
+        `attributes`. All five are enabled by default. Geometry gives the
+        count of newly restorable cells, the fraction of footprint cells
+        with starting habitat and the mean finite starting resistance of
+        newly restorable cells (zero if none are finite). Surroundings
+        counts starting habitat outside the footprint at three radii. Plan
+        surroundings counts newly restored cells in the same neighbourhoods.
+        First gain is the singleton objective change divided by the nonzero
+        starting objective.
+    attributes : Sequence[str], optional
+        Numeric unit columns to include in their supplied order, without
+        rescaling, when the attributes group is enabled.
+    neighborhood_metric : str, optional
+        `starting_cost` measures distances on the starting resistance grid,
+        in cost units. `grid` uses unit resistance for each traversable cell.
+        Both preserve barriers and allow diagonal movement. The three radii
+        are one quarter, one half and all of the smaller of the kernel
+        distance and cutoff reach, using these numbers in the chosen metric.
     """
 
     GROUPS = ("geometry", "surroundings", "plan_surroundings", "first_gain", "attributes")
@@ -83,11 +71,16 @@ class RestorationFeatures:
         self._first_gains = None
 
     def supply_first_gains(self, problem: Problem, values):
-        """Bind caller-computed relative gains, in unit order, to this problem.
+        """Supply the first-gain column before preparing its problem.
 
-        The caller owns their numerical provenance. This callable refuses a
-        different problem (even with the same number of units); supplied gains
-        replace singleton scoring, never supplement it.
+        Parameters
+        ----------
+        problem : Problem
+            Problem to which the gains belong. The binding uses object identity.
+        values : array_like
+            One finite relative singleton gain per unit in unit order, with zero
+            for unavailable units. When the group is enabled, these values
+            replace the singleton measurements.
         """
         if self._prepared or self._first_gains is not None:
             raise ValueError("first gains must be supplied once before preparation")
@@ -98,7 +91,24 @@ class RestorationFeatures:
         self._first_gains = (problem, gains.copy())
 
     def prepare(self, problem: Problem) -> _PreparedRestoration:
-        """Retain static work once per problem; return its data and evaluation count."""
+        """Prepare and cache the static parts of the observation for one problem.
+
+        Parameters
+        ----------
+        problem : Problem
+            Problem with one restoration intervention charging one selection
+            per choice. The surroundings groups require a connectivity recipe
+            with eight-neighbour movement. The first-gain group requires a
+            nonzero starting objective.
+
+        Returns
+        -------
+        _PreparedRestoration
+            Cached rows and neighbourhoods for this problem. `distances` holds
+            the three radii when neighbourhoods are used. `evaluations` counts
+            singleton scores requested during preparation, excluding the empty
+            plan. Supplying first gains avoids those requests.
+        """
         if self._first_gains is not None and self._first_gains[0] is not problem:
             raise ValueError("first gains belong to another problem")
         for known, prepared in self._prepared:

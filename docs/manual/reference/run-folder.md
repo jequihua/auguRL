@@ -1,0 +1,148 @@
+# Run Folder Files
+
+## Files and Folders
+
+A case [run folder](../concepts/run-folder.md) holds training records, checkpoints
+and judgments. In a name, `…` stands for a number, a pair of numbers or a hash.
+
+| Name | Type | Contents |
+| --- | --- | --- |
+| `settings.json` | JSON object | The first launch saves its effective settings, including defaults and resolved paths. With `auto`, `num_env_runners` holds the resulting worker count. |
+| `versions.json` | JSON object | The first launch records the Python version and the versions of the libraries loaded. |
+| `submitted.yaml`, `submitted-….yaml` | YAML files | Exact input when a launch takes a YAML file. Continuations add the launch and attempt numbers to the name. |
+| `.training.lock` | Lock file | Allows one trainer at a time to write to the folder. The file stays between launches. |
+| `footprints/` | Folder | Cached cells and fractions covered by each candidate polygon, in `footprints-v1-….npz`. |
+| `first_gains.json` | JSON object | Identity of the case and, when `feature_groups` includes `first_gain`, the gains from restoring each candidate on its own. |
+| `iterations/` | Folder | One numbered record, `iterations/….json`, per finished iteration. |
+| `checkpoints/` | Folder | Saved policies in `iteration_…/` folders. A retry can use `iteration_…_launch_…/`. |
+| `s/` | Folder | Training state for continuation, in `s/…-…/` for each launch and iteration number. |
+| `ray/` | Folder | Ray's training output under the launch number. |
+| `summary.json` | JSON object | Training progress, score counts and launch history. |
+| `results.json`, `results-….txt` | JSON object, text file | Latest judgment and its printed table. Earlier tables keep their names. |
+| `plan-….shp` | Shapefile geometry | Original polygons of the judged policy's preferred plan, in choice order. |
+| `plan-….shx` | Shapefile index | Location of each polygon in the geometry file. |
+| `plan-….dbf` | Attribute table | Integer polygon `id` and choice `order`, starting at `1` for the first choice. |
+| `plan-….prj` | Projection file | Coordinate system of the case's candidate polygons. |
+
+## Run Summary
+
+`summary.json` records the latest launch and the iterations finished across all launches.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `iterations` | Integer | Number of finished iterations. |
+| `in_progress_iteration` | Integer or `null` | Number of the iteration under way, if any. |
+| `last_record` | String or `null` | Path to the last finished iteration's record. |
+| `checkpoint`, `state_checkpoint` | String or `null`, each | Paths to that iteration's policy and training state, relative to the run folder. |
+| `longest_iteration_seconds` | Number | Longest recorded iteration in seconds, once an iteration has finished. |
+| `scores_first_gains` | Integer | Score requests for candidates tried on their own. |
+| `scores_best_policy` | Integer | Preferred plans scored during training. |
+| `scores_empty_plan` | Integer | Empty-plan scores from preparing the case at each launch, including one per extra process that scored first gains, and from finished iterations. |
+| `scores_total` | Integer | Total training requests for first gains, preferred plans, empty plans and the `scores` in finished iteration records. |
+| `launches` | Array of objects | Launch records in order, starting with the first. |
+| `launch_seed_spacing` | Integer | Spacing between the seeds of successive launches. Absent in a run folder made before the key existed. Such a folder allows at most sixteen sampling workers per launch. |
+| `status` | String | `training`, `finished` or `failed` for the latest launch. |
+| `stop_reason` | String or `null` | `iteration_limit` means the run reached `iterations`. With `deadline_admission_reserve`, too little of `hours` remained to start another iteration. With `iteration_finished_after_deadline`, an iteration ended after `hours` elapsed. The trainer skips its record and policy checkpoint and lists its number in the launch's `lost_iteration`. On failure this field holds the exception name. During training it is `null`. |
+| `wall_seconds` | Number | Elapsed seconds for the last launch whose end the trainer recorded. |
+| `best` | Object | Highest preferred-plan `objective` (number) among periodic checks, with its `iteration` (integer) and `checkpoint` path (string). The earliest such iteration wins a tie. |
+| `ray_runtime_directory` | String | Path to the Ray logs retained after a runtime failure. A continuation keeps this path in the failed launch's record. |
+| `failure_statistics` | Object | When the run exceeds its failure limit, `completed` counts all finished episodes, `dropped` counts failures (both integers), and `drop_share` is the fraction that failed (number). |
+
+### Launch records
+
+Each entry in `launches` describes one start of training.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `launch`, `augurl_version` | Integer, string | Launch number starting at `1`, and version of auguRL at that launch. |
+| `settings` | Object | [Launch settings](settings.md) for `iterations`, `hours`, `num_env_runners`, `sample_timeout_s`, `log_level` and, when set, `best_policy_every`. With `auto`, `num_env_runners` holds the resulting worker count. |
+| `processors` | Integer | Number of processors available to the process at this launch. Absent in a launch recorded before the key existed. |
+| `submitted_yaml` | String | Name of the archived input when the trainer received a YAML file. |
+| `limit_hours`, `elapsed_hours` | Number, each | Time allowed for this launch and time recorded so far, both in hours. |
+| `elapsed_hours_complete` | Boolean | Whether the trainer recorded the final elapsed time. |
+| `status` | String | `training`, `finished`, `failed` or `interrupted`. A continuation marks an unfinished launch as interrupted. |
+| `stop_reason` | String | Reason for stopping when the trainer recorded the end of this launch, as in the summary. |
+| `lost_iteration` | Integer or `null` | Iteration still pending when the launch stopped, if any. |
+| `ray_runtime_directory` | String | Folder retained for this launch after a Ray runtime failure. |
+
+## Iteration Records
+
+Each `iterations/….json` records one finished iteration. The run-wide counts include earlier launches.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `iteration`, `launch` | Integer, each | Iteration number across the run and launch number that produced it. |
+| `checkpoint` | String | Path to the policy saved at this iteration. |
+| `seconds` | Number | Time in seconds for the training step and, on a periodic check, for scoring the preferred plan. |
+| `steps_sampled_iteration` | Integer | Steps in the worker replies received, including steps in failed episodes. |
+| `scores` | Integer | Requests to score choices with `every_step`, or complete plans with `end_only`, in those replies. |
+| `scores_by_route` | Object | Number of successful scores on each route in those replies. The Python scorer uses `reference` to score the whole raster and `reference-local` to update the previous score. Absent in a record written before the key existed. |
+| `scoring_seconds` | Number | Time the environments spent scoring, in seconds. With sampling workers, the record adds their times together. Absent in a record written before the key existed. |
+| `scores_empty_plan` | Integer | Empty-plan scores from environments whose first episode appears in this iteration's replies. The first preferred-plan check of a launch adds one. |
+| `returned_episodes`, `dropped_episodes_iteration` | Integer, each | Successfully scored episodes and failed episodes in the replies received this iteration. |
+| `episode_return_min`, `episode_return_mean`, `episode_return_max` | Number, each | Lowest, mean and highest sum of rewards among those successful episodes. |
+| `rllib_steps_sampled`, `rllib_steps_trained` | Integer, each | Steps RLlib reports sampling and step visits by its learner this iteration. |
+| `rllib_worker_answers_dropped_lifetime` | Integer | Worker replies RLlib dropped across the run. |
+| `episodes`, `dropped_episodes` | Integer, each | All completed episodes across workers and launches, and how many failed. |
+| `preferred_plan` | Object | On a periodic check, the preferred plan's `polygons` (array of integer IDs in choice order), objective value `objective` (number) and connectivity `PC` (number). |
+
+## First Gains
+
+`first_gains.json` identifies the case for later launches. When `feature_groups`
+includes `first_gain`, it also saves the gain from restoring each candidate on its own.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `unit_ids` | Array of integers | Candidate IDs in case-file order. |
+| `empty_objective` | Number | Objective of the empty plan. |
+| `gains` | Array of numbers or `null` | Gain for each ID, zero for a candidate unavailable as a first choice. The value is `null` when `feature_groups` omits `first_gain`. |
+| `gain_scale` | String | `relative_to_empty` divides the change in objective by the empty-plan objective. `absolute` gives the change itself when the empty-plan objective is zero. |
+| `scores` | Integer | Number of legal first choices scored. |
+| `seconds` | Number | Seconds spent scoring candidates on their own. Absent in a run folder made before the key existed. |
+| `processes` | Integer | Number of extra processes that scored candidates on their own. Zero when the main process scored them or none was scored. Absent in a run folder made before the key existed. |
+| `case_sha256` | String | SHA-256 digest identifying the case rasters, grid and candidate polygons. |
+
+## Judging Results
+
+`results.json` names the judged policy and groups the measurements by plan and scorer.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `checkpoint` | String | Path to the policy used for this judgment. |
+| `plan_file`, `table_file` | String, each | Names of the preferred plan's shapefile and the printed table. |
+| `graphab` | Object | Comparison `status` (string, `found`, `unavailable` or `disabled`). The booleans `jar_found` and `java_found` say whether judging found the JAR file and Java executable. |
+| `producer` | String | Training scorer when the case uses Graphab or a scorer of your own. |
+| `recipes` | Object | Each scorer's recipe object, or `null` if it supplies none. The built-in scorers use the fields of [`ConnectivityRecipe`][augurl.families.connectivity.ConnectivityRecipe]. |
+| `baseline` | Object | Empty-plan score record by scorer. |
+| `plans` | Array of objects | Preferred plan, draws from the policy and random plans. |
+
+### Plan records
+
+Each entry in `plans` records how judging selected the polygons.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `method` | String | `preferred_policy` takes the highest-rated available choice at each step, `sampled_policy` draws from the policy, and `random` draws uniformly among available choices. |
+| `seed` | Integer or `null` | Seed for the draw, or `null` for the preferred plan. |
+| `polygons` | Array of integers | Candidate IDs in choice order. |
+| `scores` | Object | Score record for each scorer. |
+| `seconds` | Number | Seconds to build the plan and finish all its scores. |
+
+### Scorers and scores
+
+`recipes`, `baseline` and each plan's `scores` use the same scorer names.
+
+| Scorer key | Meaning |
+| --- | --- |
+| `python_training` | The Python scorer when `producer` in the settings is `reference`. |
+| `training` | Graphab or your own scorer when selected for training. |
+| `graphab_study` | Graphab under the study recipe when the comparison runs. |
+
+Each scorer has a score object in `baseline` and in each plan's `scores`.
+
+| Score key | Type | Meaning |
+| --- | --- | --- |
+| `PC` | Number | Probability of connectivity for the plan. |
+| `gain_percent` | Number or `null` | Percentage change in PC from this scorer's empty plan, or `null` when that PC is zero. |
+| `route` | String | Method the scorer used to calculate the score. |
+| `seconds` | Number | Time the scorer reported for this measurement, in seconds. |

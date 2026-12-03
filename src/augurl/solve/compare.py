@@ -9,11 +9,21 @@ from .baselines import SolveResult
 
 
 def rescore_plans(problem: Problem, plans: Mapping[str, Plan | SolveResult]) -> list[dict]:
-    """Return rows in input order, ignoring every method's reported score.
+    """Score each supplied plan again on the same problem.
 
-    Raw plans support any method, including external optimisers. The problem's
-    cache is bypassed so every row goes through its evaluator again. Indicators,
-    account balances and recipe settings all come from that fresh measurement.
+    Parameters
+    ----------
+    problem : Problem
+        Common problem and scorer. Each measurement bypasses the score cache.
+    plans : mapping from str to Plan or SolveResult
+        Method names and plans in the desired row order. For a solver
+        result, only its plan is used.
+
+    Returns
+    -------
+    list of dict
+        One row per method with its name, plan, fresh objective, signal
+        values and units, domain area, remaining balances and scorer settings.
     """
     rows = []
     for method, result in plans.items():

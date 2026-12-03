@@ -20,18 +20,44 @@ from .shortfall import ShortfallObjective
 
 
 class CertificateError(RuntimeError):
-    """A solver result is missing, infeasible or numerically inconsistent."""
+    """An error in a solver result, its feasibility checks or a regret bound."""
 
 
 @dataclass(frozen=True)
 class MilpResult(SolveResult):
-    """A checked minimisation certificate; ``score.objective`` has the opposite sign.
+    """A feasible designation plan with the solver's reported shortfall and bound.
 
-    ``objective`` is positive weighted shortfall U, ``bound`` is HiGHS' lower
-    bound L, ``gap`` is U-L, and ``relative_gap`` is the solver-reported gap.
-    ``seconds`` measures the solver call. Status/message retain SciPy's values;
-    a limit stop is returned only with a valid incumbent and a finite bound.
-    Limits include None for an unset time/node limit and the zero MIP gap target.
+    Attributes
+    ----------
+    plan : Plan
+        Protection choices made by the solver, excluding initial reserves.
+    score : Score
+        Fresh score of the plan. Its objective is the negative of the plan's
+        weighted shortfall.
+    evaluations : int
+        Number of plan scores requested to check the incumbent, one.
+    seconds : float
+        Time spent in the solver call, in seconds.
+    objective : float
+        Solver's weighted shortfall for the incumbent, checked against the
+        problem score to absolute tolerance `1e-9`.
+    bound : float
+        Solver's lower bound on minimum weighted shortfall. The check
+        accepts a bound up to `1e-9` above the incumbent objective. For
+        an optimum with no selectable units, the objective supplies the bound.
+    gap : float
+        Raw difference `objective - bound`, which can be slightly negative
+        within the bound check's tolerance.
+    relative_gap : float
+        Relative gap reported by the solver, or zero for an optimal problem
+        with no selectable units.
+    status : int
+        SciPy solver status for an optimum or an accepted limit stop.
+    message : str
+        Solver's explanation of its status.
+    limits : Mapping
+        Time limit in seconds, node limit and requested relative gap of zero.
+        An unset time or node limit is recorded as `None`.
     """
 
     objective: float
@@ -77,14 +103,34 @@ def _result_number(result, name):
 def solve_designation(
     problem: Problem, *, time_limit: float | None = None, node_limit: int | None = None
 ) -> MilpResult:
-    """Minimise weighted target shortfall with SciPy's HiGHS MILP solver.
+    """Minimise weighted target shortfall under the acquisition budget.
 
-    Each selectable unit has one binary variable; each feature has a relative
-    shortfall in [0, 1]. Initial reserves supply amounts without acquisition
-    costs; excluded units have no variable. Zero-target features have fixed
-    zero shortfall and no weight, matching ShortfallObjective. The returned
-    plan is freshly scored through the problem, with absolute tolerance 1e-9
-    for objective agreement and bound ordering. No failed check is clipped.
+    Parameters
+    ----------
+    problem : Problem
+        Designation problem with habitat amounts and matching shortfall
+        targets, built-in protection, one money account and no action horizon.
+        Initial reserves contribute habitat without acquisition costs.
+    time_limit : float or None, optional
+        Finite nonnegative solver time limit in seconds.
+    node_limit : int or None, optional
+        Maximum number of solver nodes, a nonnegative integer.
+
+    Returns
+    -------
+    MilpResult
+        Checked incumbent and its bound. A limit stop can return a feasible
+        plan with a remaining gap. The solver's objective and the negative
+        of the plan's fresh score must agree to within `1e-9`.
+
+    Raises
+    ------
+    ValueError
+        The problem does not fit the designation formulation or a limit has
+        an invalid type or value.
+    CertificateError
+        The solver did not supply a usable incumbent and bound, or the
+        feasibility, objective or bound checks failed.
     """
     evaluator, selectable = _designation_inputs(problem)
     if time_limit is not None and (
@@ -191,10 +237,29 @@ def solve_designation(
 
 
 def regret_bracket(shortfall: float, result: MilpResult) -> tuple[float, float]:
-    """Regret for a feasible plan scored as ``-problem.score(plan).objective``.
+    """Calculate the regret endpoints for a feasible plan's weighted shortfall.
 
-    Use the same problem as the certificate: [max(0, s-U), s-L]. A score below
-    the bound by more than 1e-9 is inconsistent and raises; roundoff is retained.
+    Parameters
+    ----------
+    shortfall : float
+        Nonnegative weighted shortfall of the plan, equal to the negative
+        of its problem objective.
+    result : MilpResult
+        Checked minimisation result for the same problem.
+
+    Returns
+    -------
+    tuple[float, float]
+        The first endpoint is `max(0, shortfall - result.objective)`. The
+        second is the signed difference `shortfall - result.bound`. The
+        checks allow an absolute tolerance of `1e-9`, so the second value
+        can be negative or fall below the first.
+
+    Raises
+    ------
+    CertificateError
+        The supplied shortfall is invalid or falls below the solver's bound
+        by more than `1e-9`.
     """
     if (
         isinstance(shortfall, (bool, np.bool_))

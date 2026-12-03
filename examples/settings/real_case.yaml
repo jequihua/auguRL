@@ -1,0 +1,13 @@
+case_folder: my_case       # Folder beside this settings file.
+run_folder: runs/habitat   # Choose a new or empty folder for the first launch.
+
+budget: 20                 # Up to 20 candidate polygons in a plan.
+distance: 80               # Dispersal distance in cost units.
+probability: 0.01          # Probability of dispersal at that distance.
+cutoff: 0.001              # Omit patch pairs below this probability.
+
+iterations: 100            # Total target across all launches.
+hours: 11                  # Time available for training in this launch.
+num_env_runners: auto      # One worker fewer than the processors available to the process.
+train_batch_size: 4000     # Sampled steps per policy update.
+best_policy_every: 5       # Score the preferred plan every fifth iteration.

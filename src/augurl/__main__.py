@@ -12,7 +12,7 @@ class _Parser(argparse.ArgumentParser):
         self.exit(2, f"augurl: {message}\n")
 
 
-def main(argv=None):
+def build_parser():
     parser = _Parser(prog="python -m augurl", description=__doc__)
     parser.add_argument("--version", action="version", version=f"augurl {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -23,11 +23,14 @@ def main(argv=None):
         "--continue",
         dest="continue_run",
         action="store_true",
-        help="resume the last completed iteration in the run folder",
+        help=(
+            "resume the run from its last completed iteration, or retry a first launch "
+            "that failed while the case was prepared"
+        ),
     )
     judge = commands.add_parser("judge", help="judge a trained policy")
     judge.add_argument("run_folder", type=Path, metavar="RUN_FOLDER")
-    judge.add_argument("--checkpoint", help="published checkpoint path or 'best' (default: last)")
+    judge.add_argument("--checkpoint", help="saved checkpoint path or 'best' (default: last)")
     agree = commands.add_parser("agree", help="compare training and Graphab rankings on random plans")
     agree.add_argument("settings", type=Path, metavar="SETTINGS", help="case training YAML")
     agree.add_argument(
@@ -45,16 +48,19 @@ def main(argv=None):
     for command in (train, judge, agree):
         command.add_argument(
             "--graphab-jar",
-            type=Path,
-            help="Graphab JAR for the comparison. The graphab producer reads graphab_jar from the settings.",
+            help="Graphab JAR, in place of graphab_jar in the settings",
         )
         command.add_argument(
             "--java",
-            help="Java executable for the comparison. The graphab producer reads java from the settings.",
+            help="Java command or executable, in place of java in the settings",
         )
     check = commands.add_parser("check", help="test the installation on a temporary case")
     check.add_argument("--without-graphab", action="store_true", help="use only the Python evaluator")
-    options = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    options = build_parser().parse_args(argv)
     try:
         if options.command == "check":
             from augurl.rl.selftest import run_self_test
@@ -79,11 +85,21 @@ def main(argv=None):
 
             folder = options.run_folder
             checkpoint = None
+            graphab_jar, java = options.graphab_jar, options.java
             if options.command == "train":
+                from augurl.families.connectivity.graphab import graphab_paths
                 from augurl.rl.case_training import train_from_yaml
 
-                settings, _ = train_from_yaml(options.settings, run_folder=folder, continue_run=options.continue_run)
+                settings, _ = train_from_yaml(
+                    options.settings,
+                    run_folder=folder,
+                    continue_run=options.continue_run,
+                    graphab_jar=graphab_jar,
+                    java=java,
+                    require_graphab=options.require_graphab,
+                )
                 folder = settings.run_folder
+                graphab_jar, java = graphab_paths(settings.graphab_jar, settings.java)
             else:
                 checkpoint = options.checkpoint
             judge_case(
@@ -91,8 +107,8 @@ def main(argv=None):
                 checkpoint,
                 draws=options.draws,
                 random_plans=options.random_plans,
-                graphab_jar=options.graphab_jar,
-                java=options.java,
+                graphab_jar=graphab_jar,
+                java=java,
                 require_graphab=options.require_graphab,
             )
     except Exception as error:

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="272" viewBox="0 0 720 272">
+  <title>From a Problem to a Plan</title>
+  <desc>Diagram in three stages. A planning problem, made of sites, interventions, a budget and an objective, goes to one of two routes, a solver or a policy trained from scored plans. Either route gives a plan, and each plan gets a score.</desc>
+  <defs>
+    <g id="sites">
+      <path d="M0 0h80v80H0z M20 0v80 M40 0v80 M60 0v80 M0 20h80 M0 40h80 M0 60h80"
+            fill="none" stroke="#8e9c96"/>
+      <path d="M22 2h16v16H22z M62 22h16v16H62z M2 42h16v16H2z M42 62h16v16H42z"
+            fill="none" stroke="#a4421e" stroke-width="2.5"/>
+    </g>
+    <path id="chosen" d="M0 -6l6 6-6 6-6-6z" fill="#087477"/>
+  </defs>
+  <rect width="720" height="272" rx="16" fill="#faf8f2"/>
+  <g stroke="#8e9c96" fill="none">
+    <rect x="20" y="32" width="236" height="184" rx="6"/>
+    <rect x="572" y="32" width="128" height="184" rx="6"/>
+  </g>
+  <use href="#sites" x="36" y="88"/>
+  <use href="#sites" x="596" y="88"/>
+  <use href="#chosen" x="626" y="98"/>
+  <use href="#chosen" x="646" y="158"/>
+
+  <g fill="none" stroke="#172c32" stroke-width="1.5">
+    <path d="M292 124 332 80 M292 124 332 168"/>
+    <path d="M500 80 540 124 M500 168 540 124"/>
+  </g>
+  <g fill="none" stroke="#172c32" stroke-width="2.5">
+    <path d="M256 124h22"/>
+    <path d="M540 124h24"/>
+    <path d="M636 216v36H292V138" stroke-linejoin="round"/>
+  </g>
+  <g fill="#172c32">
+    <path d="M278 121l8 3-8 3z M564 121l8 3-8 3z M289 138l3-8 3 8z"/>
+    <circle cx="292" cy="124" r="3"/>
+    <circle cx="540" cy="124" r="3"/>
+  </g>
+  <g fill="#faf8f2" stroke-width="2.5">
+    <rect x="332" y="56" width="168" height="48" rx="6" stroke="#345c86"/>
+    <rect x="332" y="144" width="168" height="48" rx="6" stroke="#804c79"/>
+  </g>
+  <rect x="348" y="74" width="12" height="12" fill="#345c86"/>
+  <circle cx="354" cy="168" r="7" fill="#804c79"/>
+  <path d="M372 192v20a12 12 0 0 1-24 0v-12" fill="none" stroke="#172c32" stroke-width="2.5"/>
+  <path d="M345 200l3-8 3 8z" fill="#172c32"/>
+
+  <g fill="none" stroke="#455d61" stroke-width="1.5">
+    <rect x="126" y="87" width="12" height="12" stroke="#a4421e" stroke-width="2.5"/>
+    <path d="M126 117h12 M132 111v12"/>
+    <path d="M124 136h16v10h-16z M130 136v10 M135 136v10"/>
+    <circle cx="132" cy="165" r="7"/><circle cx="132" cy="165" r="3"/>
+  </g>
+  <use href="#chosen" x="596" y="58"/>
+  <g font-family="system-ui, sans-serif" fill="#172c32">
+    <g font-size="18" font-weight="600">
+      <text x="36" y="64">Your problem</text>
+      <text x="612" y="64">Plan</text>
+    </g>
+    <g font-size="16">
+      <text x="148" y="99">Sites</text>
+      <text x="148" y="123">Interventions</text>
+      <text x="148" y="147">Budget</text>
+      <text x="148" y="171">Objective</text>
+    </g>
+    <g font-size="16" font-weight="600">
+      <text x="372" y="86">Solver</text>
+      <text x="372" y="174">Trained policy</text>
+      <text x="636" y="196" text-anchor="middle">Score</text>
+    </g>
+    <text x="384" y="224" font-size="14" fill="#455d61">learns from scored plans</text>
+  </g>
+</svg>

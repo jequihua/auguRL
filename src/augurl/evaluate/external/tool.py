@@ -12,7 +12,18 @@ from ..base import Indicators, validate_indicators
 
 
 class ExternalToolError(RuntimeError):
-    """A failed command and its last twelve combined stdout/stderr lines."""
+    """Failure of an external scorer with the command and its last lines of output.
+
+    Parameters
+    ----------
+    command : sequence of str
+        Executable and arguments for the failed measurement.
+    output_tail : str
+        Up to twelve lines from the end of the command's combined standard
+        output and standard error.
+    reason : str
+        Explanation of the failure, included in the error message.
+    """
 
     def __init__(self, command, output_tail, reason):
         self.command = tuple(command)
@@ -21,11 +32,20 @@ class ExternalToolError(RuntimeError):
 
 
 class ExternalToolEvaluator(ABC):
-    """Declare name, provides and units, then implement the three file hooks.
+    """Base class for a scorer that measures a state with an external program.
 
-    Commands run without a shell, with the fresh folder as their working
-    directory. read_outputs returns named numbers; metadata and validation
-    belong here. No files survive an evaluation, successful or otherwise.
+    Give the scorer a short `name`, a tuple of signal names in `provides` and
+    a unit for each signal in `units`. Implement `write_inputs`, `command`
+    and `read_outputs`. Each measurement runs in a fresh temporary folder
+    that the scorer removes when the call ends.
+
+    Parameters
+    ----------
+    timeout : float
+        Time limit for the command in seconds. Must be finite and positive.
+    work_dir : str or pathlib.Path or None
+        Parent directory for the temporary folders. The default uses the
+        system's temporary directory.
     """
 
     name: str
@@ -38,19 +58,87 @@ class ExternalToolEvaluator(ABC):
         self.timeout, self.work_dir = timeout, work_dir
 
     def prepare(self, problem) -> None:
-        """No resources are retained between calls."""
+        """Accept the problem without reserving resources between measurements.
+
+        Parameters
+        ----------
+        problem : Problem
+            Problem whose states the external program will measure.
+
+        Returns
+        -------
+        None
+            The base class needs no preparation.
+        """
         return None
 
     @abstractmethod
-    def write_inputs(self, state, folder: Path) -> None: ...
+    def write_inputs(self, state, folder: Path) -> None:
+        """Write the input files the program needs to measure the state.
+
+        Parameters
+        ----------
+        state : RenderedState
+            State of the plan to measure.
+        folder : pathlib.Path
+            Fresh working directory for this measurement.
+        """
+        ...
 
     @abstractmethod
-    def command(self, folder: Path) -> list[str]: ...
+    def command(self, folder: Path) -> list[str]:
+        """Build the command that measures the state in the working directory.
+
+        Parameters
+        ----------
+        folder : pathlib.Path
+            Working directory containing the files from `write_inputs`.
+
+        Returns
+        -------
+        list[str]
+            The executable followed by its arguments, one list element per argument.
+            The scorer passes this list to the program without a shell.
+        """
+        ...
 
     @abstractmethod
-    def read_outputs(self, folder: Path) -> dict[str, float]: ...
+    def read_outputs(self, folder: Path) -> dict[str, float]:
+        """Read the signal values after the command exits successfully.
+
+        Parameters
+        ----------
+        folder : pathlib.Path
+            Working directory containing the program's output.
+
+        Returns
+        -------
+        dict[str, float]
+            Finite values keyed by the signal names declared in `provides`.
+        """
+        ...
 
     def evaluate(self, state) -> Indicators:
+        """Run the program on one state and check its signals.
+
+        Parameters
+        ----------
+        state : RenderedState
+            State to write as input, including the grid used for the domain area.
+
+        Returns
+        -------
+        Indicators
+            Signal values with their declared units, the state's domain area,
+            the scorer's name as the route and the elapsed time in seconds.
+
+        Raises
+        ------
+        ExternalToolError
+            If the command fails to start, times out or exits with an error,
+            or an `OSError` or `ValueError` occurs while reading or checking
+            the program's results.
+        """
         started = perf_counter()
         with tempfile.TemporaryDirectory(prefix="augurl_tool_", dir=self.work_dir) as temporary:
             folder = Path(temporary)
@@ -77,5 +165,11 @@ class ExternalToolEvaluator(ABC):
                     raise ExternalToolError(command, tail, str(error)) from error
 
     def close(self) -> None:
-        """Each call already removed its temporary folder."""
+        """Finish using the scorer after its measurements.
+
+        Returns
+        -------
+        None
+            Each measurement cleans up its own files.
+        """
         return None

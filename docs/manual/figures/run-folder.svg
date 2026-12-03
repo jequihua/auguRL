@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="464" viewBox="0 0 720 464">
+  <title>The Run Folder over Two Launches</title>
+  <desc>Time line of two launches above the contents of the run folder. Launch 1 finishes iterations 1 and 2 and is stopped during iteration 3, which is lost. Launch 2 continues from iteration 2, repeats iteration 3 and adds iteration 4. The folder keeps a record, a policy and a state for each finished iteration.</desc>
+  <rect width="720" height="464" rx="16" fill="#faf8f2"/>
+
+  <g fill="none" stroke="#8e9c96">
+    <path d="M20 152h680 M20 196h680 M20 256h680 M20 396h680"/>
+    <path d="M204 60v84 M324 60v84 M416 60v20 M416 132v12 M504 120v24 M640 120v24" stroke-dasharray="2 4"/>
+    <path d="M410 280h12 M410 328h12 M410 368h12"/>
+  </g>
+  <g fill="none" stroke="#455d61" stroke-width="1.5">
+    <path d="M244 44h40 M364 44h32 M544 104h56"/>
+  </g>
+  <path d="M332 60 456.41 101.47" fill="none" stroke="#172c32" stroke-width="2.5"/>
+  <path d="M0 0l-8-3v6z" transform="translate(464 104) rotate(18.435)" fill="#172c32"/>
+  <g fill="#faf8f2" stroke="#455d61" stroke-width="1.5">
+    <rect x="164" y="28" width="80" height="32" rx="6"/>
+    <rect x="284" y="28" width="80" height="32" rx="6"/>
+    <rect x="464" y="88" width="80" height="32" rx="6"/>
+    <rect x="600" y="88" width="80" height="32" rx="6"/>
+    <path d="M436 28h-34q-6 0-6 6v20q0 6 6 6h26l8-10-6-8 8-10" stroke-linejoin="round"/>
+  </g>
+
+  <g font-family="system-ui, sans-serif" font-size="16" fill="#172c32">
+    <text x="20" y="52" font-size="18" font-weight="600">Launch 1</text>
+    <text x="20" y="112" font-size="18" font-weight="600">Launch 2</text>
+    <text x="20" y="72" font-size="14" fill="#455d61">iteration</text>
+    <g text-anchor="middle" font-weight="600">
+      <text x="204" y="50">1</text>
+      <text x="324" y="50">2</text>
+      <text x="414" y="50">3</text>
+      <text x="504" y="110">3</text>
+      <text x="640" y="110">4</text>
+    </g>
+    <text x="448" y="50" fill="#455d61">lost</text>
+    <text x="332" y="124" font-size="14" fill="#455d61">continues from here</text>
+
+    <text x="20" y="180" font-size="18" font-weight="600">Run folder</text>
+    <g text-anchor="middle" font-size="14" fill="#455d61">
+      <text x="164" y="180">At start</text>
+      <text x="204" y="180">1</text>
+      <text x="324" y="180">2</text>
+      <text x="416" y="180">lost</text>
+      <text x="504" y="180">3</text>
+      <text x="640" y="180">4</text>
+    </g>
+    <g font-family="ui-monospace, monospace" font-size="14">
+      <text x="20" y="220">settings.json</text>
+      <text x="20" y="244">first_gains.json</text>
+    </g>
+    <path d="m159 215 4 4 7-9 M159 239l4 4 7-9"
+          fill="none" stroke="#455d61" stroke-width="2.5" stroke-linejoin="round"/>
+    <g font-family="ui-monospace, monospace" font-size="14">
+      <g font-weight="600">
+        <text x="20" y="276">iterations/</text>
+        <text x="20" y="324">checkpoints/</text>
+        <text x="20" y="368">s/</text>
+        <text x="20" y="420">summary.json</text>
+      </g>
+      <g text-anchor="middle">
+        <text x="204" y="284">0001.json</text>
+        <text x="324" y="284">0002.json</text>
+        <text x="504" y="284">0003.json</text>
+        <text x="640" y="284">0004.json</text>
+        <text x="204" y="332">iteration_0001</text>
+        <text x="324" y="332">iteration_0002</text>
+        <text x="504" y="332">iteration_0003</text>
+        <text x="640" y="332">iteration_0004</text>
+        <text x="204" y="372">1-1</text>
+        <text x="324" y="372">1-2</text>
+        <text x="504" y="372">2-3</text>
+        <text x="640" y="372">2-4</text>
+      </g>
+    </g>
+    <g font-size="14" fill="#455d61">
+      <text x="20" y="296">iteration record</text>
+      <text x="20" y="344">saved policy</text>
+      <text x="20" y="388">training state</text>
+      <text x="20" y="440">last finished iteration</text>
+    </g>
+    <g text-anchor="middle" font-weight="600">
+      <text x="164" y="428">0</text>
+      <text x="204" y="428">1</text>
+      <text x="324" y="428">2</text>
+      <text x="416" y="428">2</text>
+      <text x="504" y="428">3</text>
+      <text x="640" y="428">4</text>
+    </g>
+  </g>
+</svg>

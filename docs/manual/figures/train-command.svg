@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="344" viewBox="0 0 720 344">
+  <title>What the Train Command Does</title>
+  <desc>Time line of the train command in three blocks. Prepare loads the case and scores each candidate once. Train runs iterations, each made of short episodes, and saves the policy after each iteration. Judge lets the saved policy build plans and prints a table.</desc>
+  <defs>
+    <path id="folder" d="M0 4h8l4 4h16v16H0z" fill="none" stroke="#455d61" stroke-width="1.5" stroke-linejoin="round"/>
+    <path id="choice" d="M0 -6l6 6-6 6-6-6z" fill="#087477"/>
+    <path id="reward" d="m0 -6 2 4 4 2-4 2-2 4-2-4-4-2 4-2z" fill="#faf8f2" stroke="#172c32" stroke-width="1.5"/>
+    <g id="episode-marks">
+      <path d="M0 0h156" fill="none" stroke="#8e9c96" stroke-width="1.5"/>
+      <use href="#choice"/>
+      <use href="#reward" x="48"/>
+      <use href="#choice" x="108"/>
+      <use href="#reward" x="156"/>
+    </g>
+    <g id="disk" fill="none" stroke="#804c79" stroke-width="1.5" stroke-linejoin="round">
+      <path d="M0 0h12l4 4v12H0z"/>
+      <path d="M4 0v5h6V0 M4 16v-6h8v6"/>
+    </g>
+    <g id="plan">
+      <use href="#choice"/>
+      <use href="#choice" x="16"/>
+    </g>
+  </defs>
+
+  <rect width="720" height="344" rx="16" fill="#faf8f2"/>
+  <g fill="none" stroke="#8e9c96" stroke-width="1">
+    <rect x="20" y="20" width="140" height="256" rx="6"/>
+    <rect x="184" y="20" width="316" height="256" rx="6"/>
+    <rect x="524" y="20" width="176" height="256" rx="6"/>
+  </g>
+  <g stroke="#172c32" stroke-width="2.5">
+    <path d="M160 148h16 M500 148h16"/>
+  </g>
+  <path d="M176 145l8 3-8 3z M516 145l8 3-8 3z" fill="#172c32"/>
+
+  <use href="#folder" x="36" y="72"/>
+  <g fill="none" stroke="#a4421e" stroke-width="2.5">
+    <rect x="36" y="164" width="16" height="16"/>
+    <rect x="60" y="164" width="16" height="16"/>
+    <rect x="84" y="164" width="16" height="16"/>
+    <rect x="108" y="164" width="16" height="16"/>
+  </g>
+
+  <use href="#choice" x="208" y="76"/>
+  <use href="#reward" x="304" y="76"/>
+  <g fill="none" stroke="#8e9c96" stroke-width="1">
+    <rect x="200" y="96" width="284" height="128" rx="6"/>
+    <rect x="200" y="236" width="284" height="28" rx="6"/>
+  </g>
+  <use href="#episode-marks" x="288" y="140"/>
+  <use href="#episode-marks" x="288" y="164"/>
+  <use href="#episode-marks" x="288" y="188"/>
+  <use href="#disk" x="352" y="200"/>
+  <use href="#disk" x="352" y="242"/>
+
+  <circle cx="548" cy="80" r="6" fill="#804c79"/>
+  <path d="M548 92v52h8 M548 116h8" fill="none" stroke="#8e9c96" stroke-width="1.5"/>
+  <use href="#plan" x="668" y="116"/>
+  <use href="#plan" x="668" y="144"/>
+  <use href="#plan" x="668" y="184"/>
+  <path d="M540 164h144" fill="none" stroke="#8e9c96" stroke-width="1"/>
+  <path d="M612 200v12" fill="none" stroke="#172c32" stroke-width="2.5"/>
+  <path d="M609 212l3 8 3-8z" fill="#172c32"/>
+  <g fill="none" stroke="#455d61" stroke-width="1">
+    <path d="M540 228h32v24h-32z M540 236h32 M540 244h32 M556 228v24"/>
+  </g>
+
+  <path d="M116 300h584 M172 312v12 M512 312v12" fill="none" stroke="#8e9c96" stroke-width="1"/>
+  <g font-family="system-ui, sans-serif" fill="#172c32" font-size="16">
+    <g font-size="18" font-weight="600">
+      <text x="36" y="52">Prepare</text>
+      <text x="200" y="52">Train</text>
+      <text x="540" y="52">Judge</text>
+    </g>
+
+    <text x="36" y="124">Load the case</text>
+    <text x="36" y="208">Score each</text>
+    <text x="36" y="232">candidate once</text>
+
+    <g font-size="14">
+      <text x="224" y="80">choice</text>
+      <text x="320" y="80">reward</text>
+      <g font-weight="600">
+        <text x="216" y="120">iteration</text>
+        <text x="216" y="256">next iteration</text>
+      </g>
+      <text x="216" y="144">episode</text>
+      <text x="216" y="168">episode</text>
+      <text x="216" y="192">episode</text>
+      <text x="376" y="212">policy saved</text>
+      <text x="376" y="256">policy saved</text>
+      <text x="564" y="84" font-weight="600">Saved policy</text>
+      <text x="564" y="120">Preferred plan</text>
+      <text x="564" y="148">Policy draw</text>
+      <text x="540" y="188">Random plan</text>
+      <text x="584" y="244">Score all plans</text>
+    </g>
+
+    <g font-size="14" fill="#455d61">
+      <text x="20" y="304" font-weight="600">Run folder</text>
+      <text x="36" y="324">first gains</text>
+      <text x="200" y="324">iteration records</text>
+      <text x="540" y="324">table of plans</text>
+    </g>
+  </g>
+</svg>

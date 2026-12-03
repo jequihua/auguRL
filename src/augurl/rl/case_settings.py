@@ -56,56 +56,120 @@ def _plain_json_objects(value):
     return value
 
 
+def _is_java_path(value: str) -> bool:
+    return bool(Path(value).anchor) or "/" in value or "\\" in value
+
+
+def apply_graphab_options(values, graphab_jar, java):
+    """Apply tool overrides, resolving relative paths at the caller's working directory."""
+    if graphab_jar:
+        values["graphab_jar"] = str(Path(graphab_jar).resolve())
+    if java:
+        command = str(java)
+        values["java"] = str(Path(command).resolve()) if _is_java_path(command) else command
+
+
 class CaseTrainingSettings(PPOSettings):
-    """Settings for a case training run, accepted directly or from flat YAML.
+    """Settings for training a restoration policy on one case.
 
-    Required settings have no default. ``case_folder`` contains the input
-    rasters and polygons. ``run_folder`` receives the output. ``budget`` is
-    the positive number of polygons to choose and ``distance`` is the
-    positive dispersal distance in cost units. ``iterations`` and ``hours``
-    bound the number of iterations and the elapsed time. Relative paths in
-    YAML start at the folder containing that file.
+    In a YAML file, relative paths start at the folder containing the file.
+    Validation constructs the selected scorer, checks that it supplies the
+    `PC` signal and closes it. Each sampling worker and judging process
+    must be able to import a custom scorer.
 
-    ``probability`` is the probability at the dispersal distance (0.01).
-    ``cutoff`` drops pairs below that probability (0.001, or 0 for exact
-    evaluation). ``patches`` defaults to one patch per habitat pixel.
-    With ``patches="block"``, ``block_size`` gives the grid width in cells.
-    Optional ``min_patch_area`` gives the minimum retained patch area in hectares.
-    ``seed`` defaults to 42 and must fit in an unsigned 32-bit
-    integer. On the first launch, seed plus the number of workers must also
-    fit. Later launches derive their own worker seeds. ``feature_groups`` defaults to
-    geometry, surroundings, plan_surroundings and first_gain. Plan is always
-    present. An empty sequence keeps just the plan features. Selecting
-    attributes includes all numeric columns supplied by the case loader.
-
-    ``num_env_runners`` (0) counts remote sampling workers. ``train_batch_size``
-    (4000 steps), ``minibatch_size`` (500 steps), ``num_epochs`` (6) and ``lr``
-    (0.0005) control learner updates. ``hidden`` (32) gives the model width.
-    ``max_drop_fraction`` (0.05) limits the fraction of failed episodes.
-    ``scoring`` ('every_step') selects the reward schedule. ``reward_scale``
-    ('initial_objective') divides the reward by the objective of the empty
-    plan. ``sample_timeout_s`` limits the wait for a remote sampling worker
-    to 1 through 604800 seconds (default 1800). ``log_level`` ('ERROR')
-    sets RLlib's logging level. Set ``best_policy_every`` to a positive
-    interval in iterations to score the preferred plan and track the best policy.
-
-    ``producer`` selects the Python training scorer (``reference``, the
-    default), ``graphab`` under the study recipe, or a producer class named
-    by ``package.module:Name``. An external class must be importable in
-    every worker and judging process. Reading the settings imports and
-    constructs that class. Its constructor receives the JSON
-    mapping ``producer_options`` as keyword arguments (default empty).
-    Both built-in producers take no options.
-
-    Judging and the graphab producer use planar links by default. Set
-    ``graphab_link_set="complete"`` to consider all pairs. In cost units,
-    ``graphab_max_cost`` defaults to 300 and ``graphab_threshold`` defaults
-    to the dispersal distance ("distance"). Use "none" to remove either limit.
-
-    Judging and the graphab producer take the JAR from ``graphab_jar``, then
-    ``AUGURL_GRAPHAB_JAR``. They take Java from ``java``, then ``AUGURL_JAVA``, then
-    ``java`` on PATH. Both settings default to None. ``require_graphab``
-    (False) makes missing tools a judging error.
+    Attributes
+    ----------
+    case_folder : Path
+        Input folder with the case rasters and candidate polygons.
+    run_folder : Path
+        Folder for settings, iteration records, checkpoints and results.
+    budget : int
+        Positive limit on the number of candidate polygons selected.
+    distance : float
+        Positive dispersal distance in cost units.
+    iterations : int
+        Total target number of training iterations across all launches.
+    hours : float
+        Wall-clock time allowed for each launch, in hours.
+    probability : float
+        Dispersal probability at `distance`, strictly between zero and
+        one. The default is 0.01.
+    cutoff : float
+        Minimum dispersal probability retained by the reference scorer.
+        The default is 0.001. Zero keeps all pairs.
+    patches : str
+        `"pixel"` gives one patch per habitat cell. `"block"` groups
+        connected habitat cells within each grid square.
+    block_size : int or None
+        Side length of a grid square, in cells. Required only for block
+        patches and omitted for pixel patches.
+    min_patch_area : float or None
+        Minimum area of a retained block patch, in hectares. Omit to
+        keep patches of every area.
+    graphab_link_set : str
+        `"planar"` for neighbouring patches or `"complete"` for all
+        pairs when building the Graphab link set.
+    graphab_max_cost : float or str
+        Maximum cost of a Graphab link, in cost units. Defaults to 300.
+        Use `"none"` to remove the limit.
+    graphab_threshold : float or str
+        Maximum link cost in the Graphab graph. Give a value in cost
+        units, `"distance"` for the dispersal distance, or `"none"` to
+        keep all links in the link set.
+    seed : int
+        Unsigned 32-bit run seed, 42 by default. On the first launch
+        the seed plus the number of sampling workers must also fit.
+    feature_groups : tuple of str
+        Polygon features supplied to the policy. The defaults are
+        `geometry`, `surroundings`, `plan_surroundings` and `first_gain`.
+        Plan features are always present. An empty tuple keeps only
+        those features. `attributes` adds the case's numeric attributes.
+    num_env_runners : int or Literal["auto"]
+        Number of remote sampling workers, from 0 to 4096, or `auto`
+        to leave one processor for the main process. Zero samples in the
+        local process.
+    train_batch_size : int
+        Target number of sampled steps per training iteration, 4000 by default.
+    minibatch_size : int
+        Steps per learner minibatch, at most `train_batch_size`. Defaults to 500.
+    num_epochs : int
+        Passes over each training batch, six by default.
+    lr : float
+        Learning rate for the policy update, 0.0005 by default.
+    gamma : float
+        Weight of a reward one step later, above 0 and at most 1. At 1, every reward counts in full.
+    hidden : int
+        Width of the model's hidden layers, 32 by default.
+    max_drop_fraction : float
+        Largest allowed share of completed episodes dropped after
+        scoring failures, from 0 to 0.05 inclusive.
+    scoring : str
+        `"every_step"` scores each choice. `"end_only"` scores the
+        completed plan and gives zero reward on earlier steps.
+    reward_scale : str
+        `"initial_objective"` uses the positive empty-plan objective
+        as the reward scale. `"static"` uses the problem's fixed scale.
+    sample_timeout_s : float
+        Maximum wait for a remote sampling worker, from 1 to 604800
+        seconds inclusive. The default for a case is 1800 seconds.
+    log_level : str
+        RLlib logging level. The default is `"ERROR"`.
+    best_policy_every : int or None
+        Interval in iterations at which to score the preferred plan
+        and retain the best checkpoint's name. Omit to skip this scoring.
+    graphab_jar : Path or None
+        Graphab JAR. If omitted, use `AUGURL_GRAPHAB_JAR`.
+    java : str or None
+        Java command or executable path. If omitted, use `AUGURL_JAVA`
+        or look up `java` on `PATH`.
+    require_graphab : bool
+        Require the Graphab comparison when judging a policy.
+    producer : str
+        Training scorer. Choose `"reference"`, `"graphab"` or an
+        external scorer class written as `package.module:Name`.
+    producer_options : dict
+        Constructor keyword arguments for an external scorer. Values
+        must be finite JSON data. Built-in scorers take an empty mapping.
     """
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -177,7 +241,7 @@ class CaseTrainingSettings(PPOSettings):
             return None
         if not value.strip():
             raise ValueError("expected a Java command or executable path")
-        if Path(value).anchor or "/" in value or "\\" in value:
+        if _is_java_path(value):
             return str(cls._folder(value, info))
         return value
 
@@ -228,19 +292,48 @@ class CaseTrainingSettings(PPOSettings):
 
     @classmethod
     def from_yaml(
-        cls, path: str | Path, *, content: bytes | None = None, run_folder: Path | None = None
+        cls,
+        path: str | Path,
+        *,
+        content: bytes | None = None,
+        run_folder: Path | None = None,
+        graphab_jar: str | Path | None = None,
+        java: str | None = None,
     ) -> "CaseTrainingSettings":
-        """Read settings relative to path, with an optional caller-relative run folder."""
+        """Read case settings and resolve relative paths beside the YAML file.
+
+        Parameters
+        ----------
+        path : str or Path
+            Settings file. Its parent sets the base for paths in the YAML.
+        content : bytes or None
+            YAML bytes to parse in place of reading the file.
+        run_folder : Path or None
+            Replacement output folder. A relative override starts at the
+            caller's working directory.
+        graphab_jar : str or Path or None
+            Replacement Graphab JAR. A relative path starts at the working directory.
+        java : str or None
+            Replacement Java command or executable. A bare name stays a command,
+            and a relative path starts at the working directory.
+
+        Returns
+        -------
+        CaseTrainingSettings
+            Validated settings with the effective paths.
+        """
         path = Path(path)
         values = yaml.load(path.read_bytes() if content is None else content, Loader=_CaseSettingsLoader)
-        if run_folder is not None and isinstance(values, dict):
-            values["run_folder"] = run_folder.resolve()
+        if isinstance(values, dict):
+            if run_folder is not None:
+                values["run_folder"] = run_folder.resolve()
+            apply_graphab_options(values, graphab_jar, java)
         return cls.model_validate(values, context=path.parent)
 
 
-def case_graphab_tools(settings, jar=None, java=None):
-    """Find the comparison tools using command-line overrides and the case settings."""
-    jar, command = graphab_paths(settings.graphab_jar if jar is None else jar, settings.java if java is None else java)
+def case_graphab_tools(settings):
+    """Find the comparison JAR and Java using the effective case settings and their fallbacks."""
+    jar, command = graphab_paths(settings.graphab_jar, settings.java)
     return jar if jar is not None and jar.is_file() else None, command if command and shutil.which(command) else None
 
 

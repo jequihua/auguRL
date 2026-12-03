@@ -15,10 +15,11 @@ from ray.rllib.core.columns import Columns
 from augurl.__main__ import main
 from augurl.core import Plan
 from augurl.io.synthetic import write_synthetic_case
+from augurl.rl import case_judging
 from augurl.rl.case_features import prepare_case
-from augurl.rl.case_judging import _publish, judge_case
+from augurl.rl.case_judging import _publish, judge_case, preferred_plan_scorer
 from augurl.rl.case_settings import CaseTrainingSettings
-from augurl.rl.case_training import run_iterations
+from augurl.rl.run_training import run_iterations
 
 
 def make_judging_run(tmp_path, monkeypatch, **recipe_settings):
@@ -74,7 +75,7 @@ def preferred_run(tmp_path, monkeypatch):
     settings = CaseTrainingSettings.model_validate(json.loads((folder / "settings.json").read_bytes()))
     settings = settings.model_copy(update={"iterations": 5, "best_policy_every": 1})
     summary = {"iterations": 2, "launches": [{"launch": 2}]}
-    monkeypatch.setattr("augurl.rl.case_training.iteration_record", lambda result, iteration, seconds: {})
+    monkeypatch.setattr("augurl.rl.run_training.iteration_record", lambda result, iteration, seconds: {})
     # Count only activity after the case and its first gains have been prepared.
     log.write_bytes(b"")
     closed.write_bytes(b"")
@@ -89,7 +90,7 @@ def test_preferred_plans_share_one_problem_until_the_last_policy(preferred_run):
         return load.return_value
 
     load.side_effect = load_policy
-    assert run_iterations(Mock(), settings, monotonic(), summary) == "iteration_limit"
+    assert run_iterations(Mock(), settings, monotonic(), summary, preferred_plan_scorer) == "iteration_limit"
     folder = settings.run_folder
     assert load.call_args_list == [
         call((folder / f"checkpoints/iteration_{number:04d}").as_posix()) for number in (3, 4, 5)
@@ -107,7 +108,7 @@ def test_preferred_plan_problem_closes_when_the_next_iteration_fails(preferred_r
     algo = Mock()
     algo.train.side_effect = [None, RuntimeError("training failed")]
     with pytest.raises(RuntimeError, match="training failed"):
-        run_iterations(algo, settings, monotonic(), summary)
+        run_iterations(algo, settings, monotonic(), summary, preferred_plan_scorer)
     assert closed.read_text().splitlines() == ["close"]
 
 
@@ -158,6 +159,21 @@ def test_preferred_policy_breaks_rating_ties_in_available_order(run):
     load.return_value.forward_inference.return_value = {Columns.ACTION_DIST_INPUTS: torch.tensor([[0, 3, 3, 3]])}
     result = judge_case(folder, draws=0, random_plans=0, use_graphab=False)
     assert result["plans"][0]["polygons"] == [1, 2]
+
+
+def test_judge_applies_tool_options_to_training_problem_without_changing_saved_settings(run, tmp_path, monkeypatch):
+    folder, _, _ = run
+    path = folder / "settings.json"
+    original = path.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    factory = Mock(wraps=case_judging.case_problem_factory)
+    monkeypatch.setattr(case_judging, "case_problem_factory", factory)
+    judge_case(folder, draws=0, random_plans=0, graphab_jar="other.jar", java="other-java", use_graphab=False)
+    factory.assert_called_once()
+    settings = factory.call_args.args[0]
+    assert settings.graphab_jar == tmp_path / "other.jar"
+    assert settings.java == "other-java"
+    assert path.read_bytes() == original
 
 
 def test_judge_checkpoint_and_explicit_graphab_requirement(run):

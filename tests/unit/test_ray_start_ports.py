@@ -6,7 +6,7 @@ import pytest
 from augurl.rl import ray_compat, train
 
 
-def test_ppo_session_uses_distinct_probed_ports_only_during_windows_init(tmp_path, monkeypatch):
+def test_ppo_session_uses_distinct_probed_ports_only_during_windows_init(tmp_path, tmp_path_factory, monkeypatch):
     # A Ray upgrade that removes this hook needs review, even though startup falls back.
     original = ray_compat.ray_port_allocator()
     assert callable(original)
@@ -35,6 +35,8 @@ def test_ppo_session_uses_distinct_probed_ports_only_during_windows_init(tmp_pat
     monkeypatch.setattr(train, "ray", ray)
     monkeypatch.setattr(train, "PPO", Mock())
     monkeypatch.setattr(train, "ppo_storage", Mock())
+    parent = tmp_path_factory.mktemp("t")
+    monkeypatch.setattr(train.tempfile, "gettempdir", lambda: str(parent))
     with train.ppo_session(SimpleNamespace(num_env_runners=0), tmp_path):
         ray.init.assert_called_once()
         assert ray_compat.ray_port_allocator() is original

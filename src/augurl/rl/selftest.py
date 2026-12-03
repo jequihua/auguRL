@@ -13,7 +13,23 @@ from .case_training import train_case
 
 
 def run_self_test(*, use_graphab: bool = True) -> None:
-    """Train, continue from the first iteration, and judge in a temporary folder."""
+    """Train for one iteration, continue to two and judge the policy.
+
+    The self-test uses a synthetic case in a temporary folder and prints
+    the library versions, judging table and tool availability.
+
+    Parameters
+    ----------
+    use_graphab : bool
+        Compare scores with Graphab during judging if the JAR and Java
+        are available.
+
+    Raises
+    ------
+    RuntimeError
+        The first launch or its continuation finishes with a different
+        iteration count from the requested target.
+    """
     with TemporaryDirectory(prefix="ac-") as temporary:
         root = Path(temporary)
         write_synthetic_case(root / "case", size=5, seed=42)

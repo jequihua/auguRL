@@ -1,0 +1,12 @@
+case_folder: my_case
+run_folder: runs/agreement
+budget: 2
+distance: 6
+probability: 0.01
+iterations: 2
+hours: 0.5
+
+graphab_link_set: complete   # Consider every pair of patches.
+graphab_max_cost: none       # No upper cost limit when building links.
+graphab_threshold: none      # Keep all links in the graph.
+cutoff: 0                    # Keep all pair contributions in the Python score.

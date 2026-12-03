@@ -17,7 +17,33 @@ PLAN_SUFFIXES = (".shp", ".shx", ".dbf", ".prj")
 
 
 def write_plan(case_folder: str | Path, polygon_ids: Sequence[int], target: str | Path) -> Path:
-    """Write a new shapefile of the selected original geometries, with integer id and order fields."""
+    """Write the selected candidate polygons to a new shapefile.
+
+    Parameters
+    ----------
+    case_folder : str or Path
+        Folder containing the original candidate polygons and projection.
+    polygon_ids : sequence of int
+        Unique candidate IDs in selection order. An empty sequence writes an
+        empty plan.
+    target : str or Path
+        New `.shp` file in an existing folder. The `.shx`, `.dbf` and
+        `.prj` components must also be new.
+
+    Returns
+    -------
+    Path
+        Target shapefile with the original geometries and projection.
+        Its integer fields hold the unit `id` and one-based `order`.
+
+    Raises
+    ------
+    FileExistsError
+        A target component already exists.
+    ValueError
+        The target suffix is invalid, an ID repeats in the plan or the
+        candidates, or a requested unit is absent from the case.
+    """
     target = Path(target)
     if target.suffix != ".shp":
         raise ValueError("plan target must end in .shp")

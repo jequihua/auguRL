@@ -41,6 +41,10 @@ dev = [
     "pyright[nodejs]",   # type checker; the extra brings Node.js as a wheel
     "pytest-cov",        # line and branch coverage, with coverage.py
     "hypothesis",        # property-based tests
+    # The documentation site (zensical.toml). Zensical is young, so it is held to the 0.1 series.
+    "zensical>=0.1.3,<0.2",   # builds the site from docs/manual
+    "mkdocstrings-python",    # the API pages, from the docstrings
+    "matplotlib>=3.9",        # draws the figures of the site that show data (docs/figures/build.py)
 ]
 
 

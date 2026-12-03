@@ -35,3 +35,20 @@ def test_judge_block_patches_with_graphab(tmp_path, monkeypatch, link_settings, 
     assert result["baseline"]["graphab_study"]["route"] == "graphab"
     (preferred,) = result["plans"]
     assert preferred["scores"]["graphab_study"]["route"] == "graphab"
+
+
+@pytest.mark.skipif(not HAVE_GRAPHAB, reason="Graphab JAR or Java not found")
+def test_judge_replaces_missing_jar_of_graphab_training_scorer(tmp_path, monkeypatch):
+    folder, _, _ = make_judging_run(tmp_path, monkeypatch, producer="graphab", graphab_jar=JAR, java=JAVA)
+    path = folder / "settings.json"
+    saved = json.loads(path.read_bytes())
+    missing = tmp_path / "missing.jar"
+    saved["graphab_jar"] = str(missing)
+    path.write_text(json.dumps(saved), encoding="utf-8")
+
+    result = judge_case(folder, draws=0, random_plans=0, graphab_jar=JAR, java=JAVA)
+    assert result["producer"] == "graphab"
+    assert result["graphab"]["status"] == "found"
+    with pytest.raises(ValueError) as error:
+        judge_case(folder, draws=0, random_plans=0)
+    assert str(error.value) == f"the Graphab training scorer needs its tools: Graphab JAR not found: {missing}"

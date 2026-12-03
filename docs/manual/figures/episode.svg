@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="452" viewBox="0 0 720 452">
+  <title>One Episode</title>
+  <desc>Diagram of one training episode in two steps. At each step the policy receives an observation with a mask of available choices, rates the choices, one choice is taken, and a reward that follows the change in the objective comes back. After two steps the plan is complete and the next episode starts.</desc>
+  <defs>
+    <g id="layers" fill="#faf8f2" stroke="#8e9c96" stroke-width="1">
+      <path d="M0 8h144v48H0z M48 8v48 M96 8v48"/>
+      <path d="M4 4h144v48H4z M52 4v48 M100 4v48"/>
+      <path d="M8 0h144v48H8z M56 0v48 M104 0v48" stroke="#455d61"/>
+    </g>
+    <g id="arrow" fill="#172c32">
+      <path d="M0 0h16" stroke="#172c32" stroke-width="2.5"/>
+      <path d="M16 -3l8 3-8 3z"/>
+    </g>
+    <path id="choice" d="M0 -7l7 7-7 7-7-7z" fill="#087477"/>
+  </defs>
+
+  <rect width="720" height="452" rx="16" fill="#faf8f2"/>
+  <g fill="none" stroke="#8e9c96" stroke-width="1">
+    <path d="M44 80h656 M44 216h656 M44 352h656"/>
+  </g>
+  <g font-family="system-ui, sans-serif" fill="#172c32" font-size="18" font-weight="600">
+    <text x="124" y="36" text-anchor="middle">Observation</text>
+    <circle cx="288" cy="30" r="6" fill="#804c79"/>
+    <text x="304" y="36">Policy</text>
+    <use href="#choice" x="428" y="30"/>
+    <text x="444" y="36">Choice</text>
+    <text x="616" y="36" text-anchor="middle">Reward</text>
+  </g>
+  <g font-family="system-ui, sans-serif" fill="#455d61" font-size="14" text-anchor="middle">
+    <text x="124" y="60">Mask</text>
+    <text x="308" y="60" text-anchor="end">Ratings</text>
+    <text x="316" y="60" text-anchor="start">(example)</text>
+    <text x="460" y="60">Tile to clear</text>
+    <text x="616" y="60">Objective change ÷ scale</text>
+  </g>
+
+  <g font-family="system-ui, sans-serif" fill="#172c32">
+    <text x="48" y="108" font-size="18" font-weight="600">Step 1</text>
+    <text x="120" y="108" font-size="16">Empty plan · Budget for two tiles</text>
+    <text x="48" y="244" font-size="18" font-weight="600">Step 2</text>
+    <text x="120" y="244" font-size="16">Budget for one more tile</text>
+  </g>
+
+  <use href="#layers" x="44" y="124"/>
+  <use href="#layers" x="44" y="260"/>
+  <g stroke="#455d61" stroke-width="1">
+    <rect x="100" y="260" width="48" height="48" fill="#8e9c96"/>
+    <path d="M100 296l36-36 M112 308l36-36" fill="none"/>
+  </g>
+  <circle cx="124" cy="284" r="13" fill="#faf8f2"/>
+  <g font-family="ui-monospace, monospace" fill="#172c32" font-size="16" text-anchor="middle">
+    <text x="76" y="154">1</text><text x="124" y="154">1</text><text x="172" y="154">1</text>
+    <text x="76" y="290">1</text><text x="124" y="290">0</text><text x="172" y="290">1</text>
+  </g>
+
+  <g fill="#804c79">
+    <rect x="260" y="132" width="16" height="48"/>
+    <rect x="308" y="144" width="16" height="36"/>
+    <rect x="356" y="160" width="16" height="20"/>
+    <rect x="260" y="284" width="16" height="32"/>
+    <rect x="356" y="268" width="16" height="48"/>
+  </g>
+  <path d="M248 180h136 M248 316h136" stroke="#455d61" stroke-width="1"/>
+  <g font-family="system-ui, sans-serif" fill="#455d61" font-size="14" text-anchor="middle">
+    <text x="76" y="200">left</text><text x="124" y="200">middle</text><text x="172" y="200">right</text>
+    <text x="268" y="200">left</text><text x="316" y="200">middle</text><text x="364" y="200">right</text>
+    <text x="76" y="336">left</text><text x="124" y="336">middle</text><text x="172" y="336">right</text>
+    <text x="268" y="336">left</text><text x="316" y="336">middle</text><text x="364" y="336">right</text>
+  </g>
+  <use href="#arrow" x="208" y="148"/><use href="#arrow" x="388" y="148"/>
+  <use href="#arrow" x="208" y="284"/><use href="#arrow" x="388" y="284"/>
+  <use href="#choice" x="432" y="148"/><use href="#choice" x="432" y="284"/>
+  <g font-family="system-ui, sans-serif" fill="#172c32" font-size="16" font-weight="600">
+    <text x="448" y="154">Middle</text><text x="448" y="290">Right</text>
+  </g>
+  <use href="#arrow" x="516" y="148"/><use href="#arrow" x="516" y="284"/>
+  <g font-family="ui-monospace, monospace" fill="#172c32" font-size="18" text-anchor="middle">
+    <text x="616" y="154">(7 − 4) ÷ 7</text>
+    <text x="616" y="290">(5 − 7) ÷ 7</text>
+  </g>
+
+  <g font-family="system-ui, sans-serif" fill="#172c32">
+    <text x="48" y="388" font-size="18" font-weight="600">Plan complete</text>
+    <text x="188" y="388" font-size="16">Middle and right tiles cleared</text>
+    <text x="700" y="388" text-anchor="end" font-size="16">Budget spent</text>
+  </g>
+  <path d="M652 400v32H20V102h16" fill="none" stroke="#455d61" stroke-width="1.5"/>
+  <path d="M36 99l8 3-8 3z" fill="#172c32"/>
+  <rect x="280" y="416" width="112" height="28" fill="#faf8f2"/>
+  <text x="336" y="436" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" fill="#455d61">next episode</text>
+</svg>

@@ -15,12 +15,48 @@ RecipeSettings = dict[str, str | int | float | None]
 
 @dataclass(frozen=True)
 class ConnectivityRecipe:
-    """Score settings; raster resolution and resistance are supplied by the state.
+    """The patch, path and kernel settings that define a connectivity score.
 
-    ``maxsize`` is in map units, ``minarea`` in hectares, and every distance is
-    in cost units. ``within_patch_travel`` records effective travel, including
-    Graphab's disabling of it when paths are not saved. ``min_probability`` is
-    the probability cutoff, with zero meaning exact evaluation.
+    Attributes
+    ----------
+    kernel_distance : float
+        Positive dispersal distance in cost units.
+    kernel_probability : float
+        Dispersal probability at that distance, strictly between zero and one.
+    patches : str
+        Patch rule. Use `pixel` for individual cells, `block` for connected
+        habitat within fixed blocks, `merged` for connected habitat or
+        `maxsize` for Graphab's size-limited patches.
+    patch_neighbourhood : int
+        Number of neighbours used to join habitat cells into patches, 4 or 8.
+    maxsize : float or None
+        Positive patch size limit in map units, required only for `maxsize`.
+    minarea : float or None
+        Minimum patch area in hectares. `None` applies no minimum.
+    movement_neighbourhood : int
+        Number of neighbours for cell-to-cell movement, 4 or 8. Each scorer
+        checks which settings it supports.
+    metric : str
+        Requested connectivity metric, `PC` or `EC`.
+    link_set : str
+        Links between patches, either `complete` or `planar`.
+    max_cost : float or None
+        Maximum cost of a link in cost units, or `None` for no limit.
+    graph_threshold : float or None
+        Cost threshold for retaining links in the graph, in cost units.
+        `None` applies no threshold.
+    save_paths : bool
+        Whether Graphab saves the paths of its links.
+    within_patch_travel : bool
+        Whether Graphab accounts for travel between path endpoints inside
+        a patch. Enabling this requires saved paths in Graphab.
+    min_probability : float
+        Probability cutoff for the Python scorer, at least zero and below one.
+        Zero retains all pairs.
+    nodata_value : int
+        Signed 16-bit raster code for missing land data, distinct from codes 0 to 4.
+    block_size : int or None
+        Positive side length in cells, required only for `block` patches.
     """
 
     kernel_distance: float
@@ -97,7 +133,13 @@ class ConnectivityRecipe:
         object.__setattr__(self, "nodata_value", int(self.nodata_value))
 
     def to_mapping(self) -> RecipeSettings:
-        """Return independent plain data suitable for JSON and equality checks."""
+        """Return the recipe as an independent mapping of plain values.
+
+        Returns
+        -------
+        dict
+            Named settings suitable for JSON. Only block recipes include `block_size`.
+        """
         settings = asdict(self)
         if self.patches != "block":
             del settings["block_size"]
@@ -105,18 +147,59 @@ class ConnectivityRecipe:
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, object]) -> "ConnectivityRecipe":
+        """Construct a recipe from named settings.
+
+        Parameters
+        ----------
+        values : Mapping[str, object]
+            Constructor arguments by field name. Missing optional fields take
+            their constructor defaults.
+
+        Returns
+        -------
+        ConnectivityRecipe
+            Recipe with its fields checked and numeric settings normalised.
+        """
         return cls(**values)  # pyright: ignore[reportArgumentType]  # Construction validates the untyped mapping.
 
 
 def agreement_recipe(d: float, p: float, *, metric: str = "PC") -> ConnectivityRecipe:
-    """The executed live pixel-agreement profile: all pairs, no limits."""
+    """Create a pixel-patch recipe for comparing the Python scorer and Graphab.
+
+    Parameters
+    ----------
+    d : float
+        Positive dispersal distance in cost units.
+    p : float
+        Probability of dispersal at `d`, strictly between zero and one.
+    metric : str, optional
+        Connectivity metric, `PC` or `EC`.
+
+    Returns
+    -------
+    ConnectivityRecipe
+        Complete links, no link or graph cost limit and no probability cutoff.
+    """
     return ConnectivityRecipe(d, p, metric=metric)
 
 
 def study_recipe(d: float = 130.0, p: float = 0.01, *, metric: str = "PC") -> ConnectivityRecipe:
-    """Earlier-study settings, with pixel patches and unconverted distances.
+    """Create a pixel-patch recipe with planar links for Graphab.
 
-    A case's distance applies to both the kernel and graph threshold.
+    Parameters
+    ----------
+    d : float, optional
+        Positive distance in cost units for both the kernel and graph threshold.
+    p : float, optional
+        Probability of dispersal at `d`, strictly between zero and one.
+    metric : str, optional
+        Connectivity metric, `PC` or `EC`.
+
+    Returns
+    -------
+    ConnectivityRecipe
+        Planar links with a maximum cost of 300 cost units and a graph
+        threshold of `d`.
     """
     return ConnectivityRecipe(d, p, metric=metric, link_set="planar", max_cost=300.0, graph_threshold=d)
 
@@ -124,5 +207,22 @@ def study_recipe(d: float = 130.0, p: float = 0.01, *, metric: str = "PC") -> Co
 def training_recipe(
     d: float = 130.0, p: float = 0.01, *, min_probability: float = 0.0, metric: str = "PC"
 ) -> ConnectivityRecipe:
-    """Python's stand-in for the study recipe, optionally dropping distant pairs."""
+    """Create a pixel-patch recipe for training with the Python scorer.
+
+    Parameters
+    ----------
+    d : float, optional
+        Positive dispersal distance in cost units.
+    p : float, optional
+        Probability of dispersal at `d`, strictly between zero and one.
+    min_probability : float, optional
+        Minimum probability retained, at least zero and below one.
+    metric : str, optional
+        Connectivity metric, `PC` or `EC`.
+
+    Returns
+    -------
+    ConnectivityRecipe
+        Complete links and the specified probability cutoff.
+    """
     return ConnectivityRecipe(d, p, metric=metric, min_probability=min_probability)

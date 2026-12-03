@@ -8,11 +8,11 @@ from itertools import count
 from pathlib import Path
 
 from augurl import __version__
+from augurl.io import config
 from augurl.io.runlog import write_json
 
-from .case_settings import CaseTrainingSettings
-
 _LAUNCH_SETTINGS = {"iterations", "hours", "num_env_runners", "sample_timeout_s", "log_level", "best_policy_every"}
+_MACHINE_SETTINGS = {"graphab_jar", "java"}
 
 
 @contextmanager
@@ -49,18 +49,19 @@ def run_writer(folder, continuing):
 def read_resume(settings):
     """Validate the saved settings and look up only the committed iteration."""
     folder = settings.run_folder
-    original = CaseTrainingSettings.model_validate(json.loads((folder / "settings.json").read_bytes()))
-    for key, value in original.model_dump(exclude=_LAUNCH_SETTINGS).items():
-        current = getattr(settings, key)
-        if key == "producer_options":
-            # JSON distinguishes booleans from numbers and ignores map order.
-            current = json.dumps(current, sort_keys=True)
-            value = json.dumps(value, sort_keys=True)
-        if current != value:
+    saved = json.loads((folder / "settings.json").read_bytes())
+    original = type(settings).model_validate(saved, strict=False)
+    current = settings.model_dump(mode="json")
+    for key, value in original.model_dump(mode="json", exclude=_LAUNCH_SETTINGS | _MACHINE_SETTINGS).items():
+        if json.dumps(value, sort_keys=True) != json.dumps(current[key], sort_keys=True):
             raise ValueError(f"cannot change {key} when continuing a run")
     summary = json.loads((folder / "summary.json").read_bytes())
-    if not (folder / "first_gains.json").is_file():
-        raise ValueError("cannot continue before the first gains have been saved")
+    spacing = summary.get("launch_seed_spacing", 17)
+    if settings.num_env_runners > spacing - 1:
+        raise ValueError(
+            f"this run folder has room for {spacing - 1} sampling workers a launch: "
+            f"set num_env_runners to at most {spacing - 1}, or start a new run folder for more"
+        )
     iteration = summary["iterations"]
     if iteration == 0:
         return summary, None, None
@@ -90,6 +91,7 @@ def start_launch(settings, summary, submitted):
         "launch": number,
         "augurl_version": __version__,
         "settings": settings.model_dump(include=_LAUNCH_SETTINGS, exclude_none=True),
+        "processors": config.available_processors(),
         "limit_hours": settings.hours,
         "elapsed_hours": 0.0,
         "elapsed_hours_complete": False,

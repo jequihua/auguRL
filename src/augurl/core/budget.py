@@ -16,11 +16,15 @@ def amount(value, description: str) -> int | float:
 
 @dataclass(frozen=True)
 class Budget:
-    """``selections`` retains its integer count limit; other accounts allow money.
+    """The amount available in each account before any choices are made.
 
-    Accounting uses the decimal spelling of supplied numbers without further
-    rounding. Callers can use integer minor currency units for fixed precision.
-    Public balances are numbers, while feasibility uses exact account arithmetic.
+    Parameters
+    ----------
+    limits : Mapping[str, int | float]
+        Finite, nonnegative limit per account, in the same units as its
+        charges. The `selections` account takes an integer. For money, use
+        one currency unit throughout, such as cents. Charges are compared
+        with limits using the decimal spelling of the supplied numbers.
     """
 
     limits: Mapping[str, int | float]
