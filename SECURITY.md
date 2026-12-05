@@ -15,5 +15,5 @@ Two things to know:
 ## Reporting a vulnerability
 
 Please do not open a public issue. Use "Report a vulnerability" under the
-Security tab of the repository on GitHub, which reaches the maintainer in
-private. Only the newest version is corrected.
+Security tab of the repository on GitHub; the report stays private. Only
+the newest version is corrected.

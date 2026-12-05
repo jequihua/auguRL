@@ -2,7 +2,7 @@
 
 Only needed to rebuild `graphab_2_8_8.json`; the tests themselves need neither Java nor rasterio.
 Kept as the record of where the stored numbers come from. It cannot be run from the development
-bundle: the Graphab run folders it reads (`evidence/*/runs/`, about 270 MB) stayed in the research
+bundle: the Graphab run folders it reads (`evidence/*/runs/`, about 270 MB) stayed in the earlier
 project. There it is run from the project root with a Python that has rasterio:
     python tests/fixtures/build_graphab_fixtures.py
 

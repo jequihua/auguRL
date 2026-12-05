@@ -1,0 +1,43 @@
+# The documentation site is built from the locked tools and published with GitHub Pages.
+name: docs
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a deployment that has started is not cancelled.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  site:
+    name: build and publish the site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v6
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Install Python, the version of .python-version
+        run: uv python install
+      # The site needs the builder and the reader of docstrings, not the package itself.
+      - name: Install the development tools as locked, without the package
+        run: uv sync --locked --only-group dev
+      - name: Build the site; a warning fails the build
+        run: uv run --locked --only-group dev zensical build --strict
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v5

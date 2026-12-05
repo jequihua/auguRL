@@ -28,6 +28,7 @@ PACKAGE = Path(__file__).resolve().parents[2]
 MANUAL = PACKAGE / "docs" / "manual"
 CONFIG = tomllib.loads((PACKAGE / "zensical.toml").read_text(encoding="utf-8"))
 PAGES = sorted(path.relative_to(MANUAL).as_posix() for path in MANUAL.rglob("*.md"))
+SITE_ADDRESS = "https://jequihua.github.io/auguRL/"
 
 PAGE_ORDER = [
     ("Home", "index.md"),
@@ -585,6 +586,16 @@ def test_site_configuration_uses_local_assets():
     assert not {"repo_url", "extra_javascript", "extra_css"}.intersection(_config_keys(CONFIG))
 
 
+def test_site_address():
+    assert CONFIG["project"]["site_url"] == SITE_ADDRESS
+    with (PACKAGE / "pyproject.toml").open("rb") as stream:
+        assert tomllib.load(stream)["project"]["urls"]["Documentation"] == SITE_ADDRESS
+    citation = (PACKAGE / "CITATION.cff").read_text(encoding="utf-8").splitlines()
+    assert [line for line in citation if line.startswith("url: ")] == [f'url: "{SITE_ADDRESS}"']
+    readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
+    assert readme.count(f"]({SITE_ADDRESS})") == 1
+
+
 @pytest.fixture(scope="module")
 def built_site(tmp_path_factory):
     copy = tmp_path_factory.mktemp("manual")
@@ -666,6 +677,26 @@ def test_built_resources_are_local(built_site):
         parser.feed(page.read_text(encoding="utf-8"))
         parser.close()
         assert not parser.external, (page.relative_to(site), parser.external)
+
+
+def test_built_site_lives_under_its_address(built_site):
+    site, _ = built_site
+    expected = []
+    for _, page in PAGE_ORDER:
+        path = page.removesuffix(".md")
+        if posixpath.basename(path) == "index":
+            path = path.removesuffix("index")
+        else:
+            path += "/"
+        expected.append(SITE_ADDRESS + path)
+    sitemap = (site / "sitemap.xml").read_text(encoding="utf-8")
+    assert sorted(re.findall(r"<loc>([^<]+)</loc>", sitemap)) == sorted(expected)
+
+    error_page = (site / "404.html").read_text(encoding="utf-8")
+    paths = re.findall(r'(?:href|src)="(/[^"]*)"', error_page)
+    assert paths
+    for path in paths:
+        assert path.startswith("/auguRL/"), path
 
 
 class ReferenceParser(HTMLParser):

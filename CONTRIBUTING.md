@@ -1,7 +1,5 @@
 # Contributing
 
-auguRL is research software from a PhD project, kept by one person.
-
 ## Reporting a problem
 
 Open an issue. Say what you ran, what you expected and what happened, with

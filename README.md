@@ -9,8 +9,6 @@ chosen by the policy. The package comes with two kinds of problem,
 restoration for habitat connectivity and designation of sites to protect.
 The third kind is a problem you define yourself.
 
-auguRL is research software from a PhD project.
-
 ## Install and Check auguRL
 
 You need Git and uv on Linux or Windows. If uv cannot find Python 3.11,
@@ -69,11 +67,12 @@ Gain in connectivity: 135.1%
 
 ## Read the Manual
 
-The [manual](docs/manual/index.md) has lessons on making a first plan and
-training a policy, guides for working with your own cases, and the command
-and Python references. To read it locally, run `zensical serve` from the
-repository folder with the environment active, then open the address it
-prints in your browser.
+Read the manual online at
+[https://jequihua.github.io/auguRL/](https://jequihua.github.io/auguRL/).
+It has lessons on making a first plan and training a policy, guides for
+working with your own cases, and the command and Python references.
+To read it locally, run `zensical serve` from the repository folder with
+the environment active. Open the address it prints in your browser.
 
 ## Run the Tests
 

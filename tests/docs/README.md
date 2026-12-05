@@ -6,7 +6,7 @@ package from its own file. Tests write only in pytest's temporary folder.
 
 | Test | Child process |
 | --- | --- |
-| `test_strict_build`, `test_built_resources_are_local`, `test_glossary_terms`, `test_glossary_anchor`, `test_public_api_entry` | Share one strict Zensical build per module. The fixture copies the site inputs into a temporary folder before it builds. |
+| `test_strict_build`, `test_built_resources_are_local`, `test_glossary_terms`, `test_glossary_anchor`, `test_public_api_entry`, `test_built_site_lives_under_its_address` | Share one strict Zensical build per module. The fixture copies the site inputs into a temporary folder before it builds. |
 | `test_example_output` | Runs each example from an empty temporary folder and compares its output with the accompanying `.out` file. |
 | `test_example_output[train_tiles.py]`, `test_example_output[train_designation.py]` | The tile example starts the training library twice, training for two iterations and continuing to a third. The designation example starts it once for two iterations. Each example has 240 seconds. The other examples have 60 seconds each. |
 | `test_examples_ruff` | Runs Ruff from the package folder to check the examples' code and formatting with the cache disabled. |

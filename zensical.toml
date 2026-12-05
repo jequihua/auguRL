@@ -9,6 +9,8 @@ site_description = "Spatial conservation planning with pluggable scorers and rei
 site_author = "Julián Equihua"
 docs_dir = "docs/manual"
 site_dir = "site"
+# The address where the workflow .github/workflows/docs.yml publishes the site.
+site_url = "https://jequihua.github.io/auguRL/"
 nav = [
   { "Home" = "index.md" },
   { "Get Started" = [
