@@ -24,13 +24,13 @@ from augurl.evaluate import EVALUATORS, Evaluator
 from augurl.families.connectivity.features import RestorationFeatures
 from augurl.families.connectivity.graphab import graphab_paths
 from augurl.families.connectivity.recipe import ConnectivityRecipe, study_recipe, training_recipe
-from augurl.io.config import PPOSettings, validate_sample_timeout
+from augurl.io.config import SettingsLoader, TrainingSettings, validate_sample_timeout
 
 _BUILTIN_PRODUCERS = ("reference", "graphab")
 _PositiveCost = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
-class _CaseSettingsLoader(yaml.SafeLoader):
+class _CaseSettingsLoader(SettingsLoader):
     def construct_document(self, node):
         if isinstance(node, yaml.MappingNode):
             self.flatten_mapping(node)
@@ -69,7 +69,7 @@ def apply_graphab_options(values, graphab_jar, java):
         values["java"] = str(Path(command).resolve()) if _is_java_path(command) else command
 
 
-class CaseTrainingSettings(PPOSettings):
+class CaseTrainingSettings(TrainingSettings):
     """Settings for training a restoration policy on one case.
 
     In a YAML file, relative paths start at the folder containing the file.
@@ -129,9 +129,14 @@ class CaseTrainingSettings(PPOSettings):
         to leave one processor for the main process. Zero samples in the
         local process.
     train_batch_size : int
-        Target number of sampled steps per training iteration, 4000 by default.
+        Target number of sampled steps per training iteration, 4000 by default. With `impala`, the least number of steps
+        sampled in an iteration, and the learner is updated once for every `train_batch_size / 50` episodes.
     minibatch_size : int
-        Steps per learner minibatch, at most `train_batch_size`. Defaults to 500.
+        Steps per learner minibatch, at most `train_batch_size`. Defaults to 500. With `impala`, a multiple of 50.
+    algorithm : str
+        RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`. The default is `"ppo"`.
+    algorithm_options : dict
+        Training options of the chosen algorithm in RLlib, passed on as written. The default is an empty mapping.
     num_epochs : int
         Passes over each training batch, six by default.
     lr : float
@@ -151,7 +156,7 @@ class CaseTrainingSettings(PPOSettings):
         as the reward scale. `"static"` uses the problem's fixed scale.
     sample_timeout_s : float
         Maximum wait for a remote sampling worker, from 1 to 604800
-        seconds inclusive. The default for a case is 1800 seconds.
+        seconds inclusive. The default for a case is 1800 seconds. Not used with `impala`.
     log_level : str
         RLlib logging level. The default is `"ERROR"`.
     best_policy_every : int or None
@@ -264,8 +269,6 @@ class CaseTrainingSettings(PPOSettings):
             raise ValueError("min_patch_area requires patches='block'")
         if (self.patches == "block") != (self.block_size is not None):
             raise ValueError("block_size is required only with patches='block'")
-        if self.minibatch_size > self.train_batch_size:
-            raise ValueError("minibatch_size must not exceed train_batch_size")
         # Validate construction before the first run file is written. Each
         # process that scores the case will construct and prepare its own.
         producer = build_case_producer(self)

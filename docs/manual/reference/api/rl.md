@@ -20,9 +20,9 @@ random plans.
 
 ::: augurl.rl.env.AugurlEnv
 
-::: augurl.rl.train.build_ppo_config
+::: augurl.rl.train.build_training_config
 
-::: augurl.rl.train.ppo_session
+::: augurl.rl.train.training_session
 
 ::: augurl.rl.models.RasterContextModule
 

@@ -20,7 +20,7 @@ from augurl.families.connectivity import Kernel
 from augurl.families.connectivity.adapter import ReferenceEvaluator
 from augurl.families.connectivity.landscape import Restore, connectivity_landscape
 from augurl.families.designation.problem import designation_problem
-from augurl.io import BaselineMethod, PPOMethod, PPOSettings, RunConfig, RunLog, rebuild_table
+from augurl.io import BaselineMethod, RunConfig, RunLog, TrainingMethod, TrainingSettings, rebuild_table
 from augurl.problem import Problem
 from augurl.solve import SolveResult, greedy, random_plan
 
@@ -31,7 +31,7 @@ def test_config_from_python_and_yaml_is_typed_and_refuses_unknown_keys(tmp_path)
         methods=[
             BaselineMethod(name="random"),
             BaselineMethod(name="greedy"),
-            PPOMethod(settings=PPOSettings(lr=0.001)),
+            TrainingMethod(settings=TrainingSettings(lr=0.001)),
         ],
     )
     path = tmp_path / "config.yaml"
@@ -45,11 +45,14 @@ def test_config_from_python_and_yaml_is_typed_and_refuses_unknown_keys(tmp_path)
         ({"name": "small", "methods": [{"name": "random"}], "misspelled": 1}, "misspelled"),
         ({"name": "small", "methods": [{"name": "greedy", "settingz": {}}]}, "settingz"),
         ({"name": "small", "methods": [{"name": "random", "settings": {"sead": 1}}]}, "sead"),
-        ({"name": "small", "methods": [{"name": "ppo", "settings": {"lrr": 1}}]}, "lrr"),
-        ({"name": "small", "methods": [{"name": "ppo", "settings": {"hidden": "32"}}]}, "hidden"),
+        ({"name": "small", "methods": [{"name": "training", "settings": {"lrr": 1}}]}, "lrr"),
+        ({"name": "small", "methods": [{"name": "training", "settings": {"hidden": "32"}}]}, "hidden"),
     )
     cases += tuple(
-        ({"name": "small", "methods": [{"name": "ppo", "settings": {"max_drop_fraction": limit}}]}, "max_drop_fraction")
+        (
+            {"name": "small", "methods": [{"name": "training", "settings": {"max_drop_fraction": limit}}]},
+            "max_drop_fraction",
+        )
         for limit in (-0.1, 1.0, float("nan"), float("inf"), True, "0.05")
     )
     for value, key in cases:
@@ -60,6 +63,20 @@ def test_config_from_python_and_yaml_is_typed_and_refuses_unknown_keys(tmp_path)
             RunConfig.from_yaml(path)
 
 
+def test_run_config_reads_exponent_learning_rate(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("name: small\nmethods:\n  - name: training\n    settings: {lr: 1e-3}\n", encoding="utf-8")
+    assert RunConfig.from_yaml(path).methods[0].settings.lr == 0.001
+
+
+def test_run_log_quotes_name_that_looks_like_a_number(tmp_path):
+    config = RunConfig(name="1e3", methods=[BaselineMethod(name="random")])
+    with RunLog(tmp_path, config) as run:
+        path = run.folder / "config.yaml"
+        assert path.read_text(encoding="utf-8").splitlines()[0] == "name: '1e3'"
+        assert RunConfig.from_yaml(path) == config
+
+
 def test_all_configured_methods_rebuild_one_row_per_instance(tmp_path):
     methods = (
         "random",
@@ -68,7 +85,7 @@ def test_all_configured_methods_rebuild_one_row_per_instance(tmp_path):
         "local_search",
         "enumerate",
         "integer_programme",
-        "ppo",
+        "training",
     )
     config_path = tmp_path / "all_methods.yaml"
     config_path.write_text(
@@ -76,7 +93,8 @@ def test_all_configured_methods_rebuild_one_row_per_instance(tmp_path):
             {
                 "name": "two_instances",
                 "methods": [
-                    {"name": name, "settings": {"max_drop_fraction": 0.1} if name == "ppo" else {}} for name in methods
+                    {"name": name, "settings": {"max_drop_fraction": 0.1} if name == "training" else {}}
+                    for name in methods
                 ],
             }
         ),
@@ -121,7 +139,7 @@ def test_run_folder_rebuilds_solver_values_inputs_iterations_and_resources(tmp_p
         methods=[
             {"name": "random"},
             {"name": "greedy"},
-            {"name": "ppo"},
+            {"name": "training"},
         ],
     )
     source = tmp_path / "input.bin"
@@ -148,8 +166,8 @@ def test_run_folder_rebuilds_solver_values_inputs_iterations_and_resources(tmp_p
             for method, result in results.items():
                 run.write_plan(method, result)
             # Synthetic caller-supplied iteration metrics; no PPO training.
-            run.write_iteration("ppo", 1, {"objective": 0.125, "evaluations": 4})
-            run.write_iteration("ppo", 2, {"objective": 0.25, "evaluations": 8})
+            run.write_iteration("training", 1, {"objective": 0.125, "evaluations": 4})
+            run.write_iteration("training", 2, {"objective": 0.25, "evaluations": 8})
         with RunLog(tmp_path / "runs", config) as second:
             second.write_plan("random", results["random"])
     finally:
@@ -166,7 +184,7 @@ def test_run_folder_rebuilds_solver_values_inputs_iterations_and_resources(tmp_p
         iterations = list(csv.DictReader(stream))
     assert len(iterations) == 2
     for number, row in enumerate(iterations, 1):
-        assert row["method"] == "ppo"
+        assert row["method"] == "training"
         assert row["seed"] == "42"
         assert row["iteration"] == str(number)
         assert json.loads(row["metrics"]) == {"objective": number * 0.125, "evaluations": number * 4}

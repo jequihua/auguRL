@@ -28,6 +28,8 @@ SETTINGS = {
         "gamma",
         "num_epochs",
         "minibatch_size",
+        "algorithm",
+        "algorithm_options",
         "hidden",
         "max_drop_fraction",
         "scoring",

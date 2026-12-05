@@ -11,7 +11,7 @@ from augurl.core import Budget, Plan, Protect
 from augurl.families.connectivity.landscape import Restore, connectivity_landscape
 from augurl.families.designation import exact
 from augurl.families.designation.exact import CertificateError, regret_bracket, solve_designation
-from augurl.families.designation.problem import designation_problem
+from augurl.families.designation.problem import designation_problem, toy_designation_problem
 from augurl.objective import Objective, Term
 from augurl.problem import EndRule
 from augurl.solve import enumerate_plans, rescore_plans
@@ -112,6 +112,30 @@ def test_limit_certificate_options_and_regret_bracket_arithmetic(monkeypatch):
         check_status(status, message)
 
 
+def test_certificate_accepts_small_differences_in_objective_and_bound(monkeypatch):
+    problem, incumbent = _problem_and_incumbent()
+    shortfall = -problem.score(Plan({("protect", 0)})).objective
+    objective = shortfall + 5e-6
+    bound = shortfall + 1e-5
+    reported = SimpleNamespace(**{**incumbent, "fun": objective, "mip_dual_bound": bound})
+    monkeypatch.setattr(exact, "milp", lambda *args, **kwargs: reported)
+    result = solve_designation(problem)
+    assert result.objective == objective
+    assert result.bound == bound
+    assert regret_bracket(bound - 5e-6, result)[1] == pytest.approx(-5e-6, rel=0, abs=1e-12)
+    with pytest.raises(CertificateError, match="bound"):
+        regret_bracket(bound - 2e-5, result)
+
+
+def test_solver_returns_the_best_plan_with_a_rounded_objective():
+    problem = toy_designation_problem(6162, 10, 4)
+    result = solve_designation(problem)
+    shortfall = -problem.score(result.plan).objective
+    assert result.status == 0
+    assert result.objective == pytest.approx(shortfall, rel=0, abs=1e-5)
+    assert shortfall == pytest.approx(-enumerate_plans(problem).score.objective, rel=0, abs=1e-12)
+
+
 def test_milp_rejects_missing_inconsistent_or_infeasible_certificates(monkeypatch):
     problem, incumbent = _problem_and_incumbent()
     cases = (
@@ -121,8 +145,8 @@ def test_milp_rejects_missing_inconsistent_or_infeasible_certificates(monkeypatc
         ({"x": [0.5, 0, 0, 0]}, "binary"),
         ({"x": [2, 0, 0, 0]}, "binary"),
         ({"x": [1, 1, 0, 0]}, "plan is invalid"),
-        ({"fun": 1 / 3 + 1e-8}, "objective differ"),
-        ({"mip_dual_bound": 1 / 3 + 1e-8}, "bound is worse"),
+        ({"fun": 1 / 3 + 2e-5}, "objective differ"),
+        ({"mip_dual_bound": 1 / 3 + 2e-5}, "bound is worse"),
         ({"mip_gap": -1}, "gap"),
         ({"status": 2}, "status"),
         ({"status": 3}, "status"),

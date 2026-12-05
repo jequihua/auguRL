@@ -8,8 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, call
 
 import pytest
+from learner_algorithm import algorithm_with_learner
 
-from augurl.io import PPOSettings, RunSettings
+from augurl.io import RunSettings, TrainingSettings
 from augurl.rl import run_training
 from augurl.rl.case_settings import CaseTrainingSettings
 
@@ -43,7 +44,7 @@ def test_iteration_without_a_scorer_publishes_no_preferred_plan(scoring_settings
     (folder / "iterations").mkdir(parents=True)
     monkeypatch.setattr(run_training, "iteration_record", lambda result, iteration, seconds: {})
     summary = {"iterations": 0, "launches": [{"launch": 1}]}
-    run_training.run_iterations(Mock(), scoring_settings, monotonic(), summary)
+    run_training.run_iterations(algorithm_with_learner(), scoring_settings, monotonic(), summary)
     row = json.loads((folder / "iterations/0001.json").read_bytes())
     assert "preferred_plan" not in row
 
@@ -58,7 +59,8 @@ class TileSettings(RunSettings):
 @pytest.fixture
 def training_session(monkeypatch):
     session = MagicMock()
-    monkeypatch.setattr(run_training, "ppo_session", session)
+    session.return_value.__enter__.return_value = algorithm_with_learner()
+    monkeypatch.setattr(run_training, "training_session", session)
     monkeypatch.setattr(run_training, "library_versions", lambda: {})
     monkeypatch.setattr(
         run_training,
@@ -87,7 +89,7 @@ def first_launch(tmp_path, training_session):
         return factory, None
 
     prepare_calls = Mock(wraps=prepare)
-    build = Mock(wraps=run_training.build_ppo_config)
+    build = Mock(wraps=run_training.build_training_config)
     summary = run_training.train_run(settings, prepare_calls, build_config=build)
     return SimpleNamespace(
         settings=settings,
@@ -114,6 +116,50 @@ def test_auto_workers_reach_preparation_training_and_run_files(tmp_path, monkeyp
     assert summary["launch_seed_spacing"] == 4097
     assert summary["launches"][0]["settings"]["num_env_runners"] == 4
     assert summary["launches"][0]["processors"] == 5
+
+
+def test_unknown_algorithm_option_is_refused_before_preparation(tmp_path):
+    folder = tmp_path / "run"
+    settings = RunSettings(
+        run_folder=folder, iterations=1, hours=1, algorithm_options={"clip_parm": 0.2}, best_policy_every=1
+    )
+    prepare = Mock()
+    with pytest.raises(ValueError) as error:
+        run_training.train_run(settings, prepare, build_config=Mock())
+    assert str(error.value) == "algorithm_options holds clip_parm, which is no training option of RLlib's PPO"
+    prepare.assert_not_called()
+    assert not folder.exists()
+
+
+def test_algorithm_options_reach_builder_and_settings_file(tmp_path, training_session):
+    options = {"clip_param": 0.2}
+    settings = RunSettings(run_folder=tmp_path, iterations=1, hours=1, algorithm_options=options)
+    build = Mock()
+    summary = run_training.train_run(settings, Mock(return_value=(lambda: None, None)), build_config=build)
+    assert build.call_args.kwargs["algorithm_options"] == options
+    assert json.loads((tmp_path / "settings.json").read_bytes())["algorithm_options"] == options
+    assert "algorithm_options" not in summary["launches"][0]["settings"]
+
+
+def test_impala_reaches_builder_and_settings_file(tmp_path, training_session):
+    settings = RunSettings(run_folder=tmp_path, iterations=1, hours=1, algorithm="impala")
+    build = Mock()
+    run_training.train_run(settings, Mock(return_value=(lambda: None, None)), build_config=build)
+    assert build.call_args.kwargs["algorithm"] == "impala"
+    assert json.loads((tmp_path / "settings.json").read_bytes())["algorithm"] == "impala"
+
+
+def test_impala_refuses_clip_param_before_preparation(tmp_path):
+    folder = tmp_path / "run"
+    settings = RunSettings(
+        run_folder=folder, iterations=1, hours=1, algorithm="impala", algorithm_options={"clip_param": 0.2}
+    )
+    prepare = Mock()
+    with pytest.raises(ValueError) as error:
+        run_training.train_run(settings, prepare, build_config=Mock())
+    assert str(error.value) == "algorithm_options holds clip_param, which is no training option of RLlib's IMPALA"
+    prepare.assert_not_called()
+    assert not folder.exists()
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -247,7 +293,7 @@ def test_first_launch_builds_one_config(first_launch):
 
 def test_both_launches_build_their_config(first_launch, continued):
     settings, _ = continued
-    options = settings.model_dump(include=set(PPOSettings.model_fields))
+    options = settings.model_dump(include=set(TrainingSettings.model_fields))
     assert first_launch.build.call_args_list == [
         call(first_launch.factory, feature_function=None, seed=42, **options),
         call(first_launch.factory, feature_function=None, seed=4139, **options),

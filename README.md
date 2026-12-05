@@ -2,7 +2,8 @@
 
 auguRL is a framework for spatial planning problems with a focus on
 conservation planning. At its centre is a policy trained by deep
-reinforcement learning to choose sites within a budget. You can use a
+reinforcement learning to choose sites within a budget. Ray RLlib trains
+the policy with PPO unless you choose IMPALA. You can use a
 solver to make a first plan without training and compare it with a plan
 chosen by the policy. The package comes with two kinds of problem,
 restoration for habitat connectivity and designation of sites to protect.

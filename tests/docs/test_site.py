@@ -144,6 +144,7 @@ PAGE_LINKS = [
 
 GLOSSARY_TERMS = [
     "account",
+    "algorithm",
     "anchors",
     "best policy",
     "block patch",
@@ -403,6 +404,25 @@ def test_readme_example_and_commands():
     example = (PACKAGE / "examples" / "home.py").read_text(encoding="utf-8").splitlines()
     assert [body.splitlines() for language, body in blocks if language == "python"] == [example]
     _check_cli_commands("README.md", blocks)
+
+
+def test_ray_documentation_links_match_project_series():
+    project = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))
+    dependencies = project["project"]["optional-dependencies"]["rl"]
+    requirement = next(dep for dep in dependencies if dep.startswith("ray[rllib]>="))
+    match = re.match(r"ray\[rllib\]>=(\d+\.\d+)", requirement)
+    assert match, requirement
+    prefix = f"https://docs.ray.io/en/releases-{match.group(1)}."
+    pattern = re.compile(r"""https://docs\.ray\.io/[^\s)>"']*""")
+    manual_count = 0
+    readme = PACKAGE / "README.md"
+    for path in [readme, *(MANUAL / page for page in PAGES)]:
+        links = pattern.findall(path.read_text(encoding="utf-8"))
+        for link in links:
+            assert link.startswith(prefix), (path, link)
+        if path != readme:
+            manual_count += len(links)
+    assert manual_count >= 5
 
 
 def _troubleshooting_messages():

@@ -4,14 +4,14 @@ import platform
 from contextlib import nullcontext
 from time import monotonic
 
-from augurl.io import PPOSettings
+from augurl.io import TrainingSettings
 from augurl.io import config as io_config
 from augurl.io.runlog import library_versions, write_json
 
 from .callbacks import DroppedEpisodeLimit
 from .case_metrics import configure_case_callbacks, iteration_record, launch_seed
 from .case_resume import read_resume, run_writer, save_checkpoints, start_launch
-from .train import build_ppo_config, ppo_session
+from .train import build_training_config, check_algorithm_options, training_session
 
 
 def can_start_iteration(elapsed, limit_seconds, longest_iteration):
@@ -108,14 +108,14 @@ def train_run(
     submitted=None,
     on_resume=None,
     policy_scorer=None,
-    build_config=build_ppo_config,
+    build_config=build_training_config,
 ):
     """Train a policy, record its iterations and save its checkpoints.
 
     Parameters
     ----------
     settings : RunSettings or CaseTrainingSettings
-        Run folder, PPO options, seed, total target iteration and hours
+        Run folder, training options, seed, total target iteration and hours
         available for this launch. The settings model may add fields
         needed to prepare the problem.
     prepare : callable
@@ -136,8 +136,8 @@ def train_run(
         with an `objective` and a flag for an additional empty-plan score.
         Required when `best_policy_every` is set.
     build_config : callable
-        Build the PPO configuration from the problem factory, launch seed,
-        feature function and PPO options. Defaults to `build_ppo_config`.
+        Build the algorithm's configuration from the problem factory, launch seed,
+        feature function and training options. Defaults to `build_training_config`.
 
     Returns
     -------
@@ -151,11 +151,13 @@ def train_run(
         The requested sampling worker count exceeds the process or run
         folder limit, periodic preferred-plan scoring lacks a scorer, or
         the first launch's seed plus its sampling worker count exceeds the
-        unsigned 32-bit range.
+        unsigned 32-bit range. The package also refuses invalid names in
+        `algorithm_options`.
     """
     runners = io_config.resolve_env_runners(settings.num_env_runners)
     if settings.num_env_runners == "auto":
         settings = settings.model_copy(update={"num_env_runners": runners})
+    check_algorithm_options(settings.algorithm_options, settings.algorithm)
     if getattr(settings, "best_policy_every", None) is not None and policy_scorer is None:
         raise ValueError("best_policy_every requires a policy_scorer")
     # Only the first launch gives the original seed directly to RLlib, which
@@ -183,7 +185,7 @@ def _launch(settings, summary, last_record, state, continuing, submitted, prepar
     try:
         factory, features = prepare(settings, continuing, summary)
         write_json(summary_path, summary)
-        options = settings.model_dump(include=set(PPOSettings.model_fields))
+        options = settings.model_dump(include=set(TrainingSettings.model_fields))
         seed = launch_seed(settings.seed, number, summary.get("launch_seed_spacing", 17))
         config = build_config(factory, seed=seed, feature_function=features, **options)
         configure_case_callbacks(config, last_record)
@@ -197,7 +199,7 @@ def _launch(settings, summary, last_record, state, continuing, submitted, prepar
                 summary["ray_runtime_directory"] = path
                 launch["ray_runtime_directory"] = path
 
-            with ppo_session(config, folder / "ray" / str(number), on_runtime_error=retain_diagnostics) as algo:
+            with training_session(config, folder / "ray" / str(number), on_runtime_error=retain_diagnostics) as algo:
                 if state is not None:
                     algo.restore_from_path(state.as_posix())
                 reason = run_iterations(algo, settings, started, summary, policy_scorer)

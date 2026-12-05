@@ -81,7 +81,7 @@ Each `iterations/….json` records one finished iteration. The run-wide counts i
 | `scores_empty_plan` | Integer | Empty-plan scores from environments whose first episode appears in this iteration's replies. The first preferred-plan check of a launch adds one. |
 | `returned_episodes`, `dropped_episodes_iteration` | Integer, each | Successfully scored episodes and failed episodes in the replies received this iteration. |
 | `episode_return_min`, `episode_return_mean`, `episode_return_max` | Number, each | Lowest, mean and highest sum of rewards among those successful episodes. |
-| `rllib_steps_sampled`, `rllib_steps_trained` | Integer, each | Steps RLlib reports sampling and step visits by its learner this iteration. |
+| `rllib_steps_sampled`, `rllib_steps_trained` | Integer, each | Steps RLlib reports sampling and step visits by its learner this iteration. With IMPALA, `rllib_steps_trained` is `0` for an iteration without a learner update. |
 | `rllib_worker_answers_dropped_lifetime` | Integer | Worker replies RLlib dropped across the run. |
 | `episodes`, `dropped_episodes` | Integer, each | All completed episodes across workers and launches, and how many failed. |
 | `preferred_plan` | Object | On a periodic check, the preferred plan's `polygons` (array of integer IDs in choice order), objective value `objective` (number) and connectivity `PC` (number). |

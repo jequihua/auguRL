@@ -1,5 +1,6 @@
-"""CPU PPO configuration and the lifetime of one local Ray runtime."""
+"""CPU training configuration and the lifetime of one local Ray runtime."""
 
+import inspect
 import math
 import os
 import re
@@ -8,13 +9,16 @@ import sys
 import tempfile
 import time
 from collections import UserDict
+from collections.abc import Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import get_args
 
 import ray
 import torch
-from ray.rllib.algorithms.ppo import PPO, PPOConfig
+from ray.rllib.algorithms.algorithm_config import AlgorithmConfig
+from ray.rllib.algorithms.impala import IMPALAConfig
+from ray.rllib.algorithms.ppo import PPOConfig
 from ray.rllib.core.rl_module.rl_module import RLModuleSpec
 
 from augurl.io.config import MAX_ENV_RUNNERS, LogLevel, validate_sample_timeout
@@ -23,20 +27,8 @@ from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
 from .callbacks import DropFailedEpisodes, EvaluationFailed, runner_episode_counts
 from .env import AugurlEnv, _EpisodeInfo, validate_scoring_settings
 from .models import RasterContextModule, UnitScorerModule
-from .ray_compat import ppo_storage, windows_ray_start_ports
+from .ray_compat import training_storage, windows_ray_start_ports
 from .sampling import scenario_id_at
-
-DEFAULT_PPO_SETTINGS = {
-    "num_env_runners": 0,
-    "seed": 42,
-    "train_batch_size": 4000,
-    "lr": 5e-4,
-    "gamma": 1.0,
-    "num_epochs": 6,
-    "minibatch_size": 500,
-    "hidden": 32,
-    "max_drop_fraction": 0.05,
-}
 
 
 def ray_work_directory(run_directory):
@@ -140,7 +132,94 @@ def runner_layout_episodes(runner):
     return {"runner": counts["runner"], "layouts": {key: counts["completed"].get(key, 0) for key in ids}}
 
 
-def build_ppo_config(
+_ALGORITHM_CONFIGS = {"ppo": PPOConfig, "impala": IMPALAConfig}
+_OPTION_SETTINGS = {
+    "lr": "lr",
+    "gamma": "gamma",
+    "train_batch_size": "train_batch_size",
+    "train_batch_size_per_learner": "train_batch_size",
+    "num_epochs": "num_epochs",
+    "num_sgd_iter": "num_epochs",
+    "minibatch_size": "minibatch_size",
+}
+_UNSUPPORTED_COMMON_OPTIONS = {
+    "learner_class",
+    "learner_connector",
+    "add_default_connectors_to_learner_pipeline",
+    "num_aggregator_actors_per_learner",
+    "max_requests_in_flight_per_aggregator_actor",
+    "max_requests_in_flight_per_sampler_worker",
+    "lr_schedule",
+    "entropy_coeff_schedule",
+    "model",
+    "optimizer",
+}
+_UNSUPPORTED_OPTIONS = {
+    "ppo": _UNSUPPORTED_COMMON_OPTIONS | {"vf_share_layers"},
+    "impala": _UNSUPPORTED_COMMON_OPTIONS
+    | {
+        "vtrace",
+        "replay_proportion",
+        "num_gpu_loader_threads",
+        "num_multi_gpu_tower_stacks",
+        "opt_type",
+        "decay",
+        "momentum",
+        "epsilon",
+        "minibatch_buffer_size",
+        "replay_buffer_num_slots",
+        "learner_queue_timeout",
+        "timeout_s_aggregator_manager",
+        "_separate_vf_optimizer",
+        "_lr_vf",
+        "num_aggregation_workers",
+        "max_requests_in_flight_per_aggregator_worker",
+        "broadcast_interval",
+        "learner_queue_size",
+        "shuffle_batch_per_epoch",
+    },
+}
+_TRAINING_OPTIONS = {
+    name: {
+        param.name
+        for method in (config.training, AlgorithmConfig.training)
+        for param in inspect.signature(method).parameters.values()
+        if param.name != "self" and param.kind != inspect.Parameter.VAR_KEYWORD
+    }
+    for name, config in _ALGORITHM_CONFIGS.items()
+}
+
+
+def check_algorithm_options(options: Mapping[str, object] | None, algorithm: str = "ppo") -> None:
+    """Check the names of additional training options of the chosen algorithm.
+
+    Parameters
+    ----------
+    options : mapping or None
+        RLlib training options keyed by name. With `None` there are no names to check.
+    algorithm : str
+        RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`.
+
+    Raises
+    ------
+    ValueError
+        A name has its own setting, is unavailable in this training or is unknown to RLlib for the chosen algorithm,
+        or the algorithm is neither `ppo` nor `impala`.
+    """
+    if algorithm not in _ALGORITHM_CONFIGS:
+        raise ValueError("algorithm must be ppo or impala")
+    for name in sorted(options or {}):
+        if name in _OPTION_SETTINGS:
+            raise ValueError(f"algorithm_options cannot set {name}: use the setting {_OPTION_SETTINGS[name]}")
+        if name in _UNSUPPORTED_OPTIONS[algorithm]:
+            raise ValueError(f"algorithm_options cannot set {name}: this training does not take it")
+        if name not in _TRAINING_OPTIONS[algorithm]:
+            raise ValueError(
+                f"algorithm_options holds {name}, which is no training option of RLlib's {algorithm.upper()}"
+            )
+
+
+def build_training_config(
     problem_factory=None,
     *,
     num_env_runners=0,
@@ -150,6 +229,8 @@ def build_ppo_config(
     gamma=1.0,
     num_epochs=6,
     minibatch_size=500,
+    algorithm="ppo",
+    algorithm_options=None,
     hidden=32,
     max_drop_fraction=0.05,
     scenario_factory=None,
@@ -161,7 +242,7 @@ def build_ppo_config(
     sample_timeout_s=60.0,
     log_level="ERROR",
 ):
-    """Configure synchronous PPO with a local CPU learner.
+    """Configure PPO or IMPALA with a local CPU learner.
 
     Each sampling worker uses one environment and one computation thread.
     Sampling collects complete episodes and drops those that fail during
@@ -178,7 +259,8 @@ def build_ppo_config(
         Nonnegative run seed for RLlib and for picking scenarios on
         each sampling worker.
     train_batch_size : int
-        Target number of sampled steps in each training batch.
+        Target number of sampled steps in each training batch. With `impala`, the least number of steps sampled in an
+        iteration, and the learner is updated once for every `train_batch_size / 50` episodes.
     lr : float
         Learning rate.
     gamma : float
@@ -186,7 +268,12 @@ def build_ppo_config(
     num_epochs : int
         Passes over each training batch.
     minibatch_size : int
-        Steps in each learner minibatch.
+        Steps in each learner minibatch. With `impala`, a multiple of 50.
+    algorithm : str
+        RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`.
+    algorithm_options : mapping or None
+        Training options of the chosen algorithm in RLlib, passed on as written. `None` and an empty mapping mean
+        no options.
     hidden : int
         Width of the policy module's hidden layers.
     max_drop_fraction : float
@@ -212,14 +299,14 @@ def build_ppo_config(
         uses the positive objective of the empty plan.
     sample_timeout_s : float
         Maximum wait for remote sampling, in seconds, from 1 to 604800
-        inclusive. The default is 60.
+        inclusive. The default is 60. Not used with `impala`.
     log_level : str
         RLlib logging level, one of `DEBUG`, `INFO`, `WARN`, `WARNING`,
         `ERROR` and `CRITICAL`.
 
     Returns
     -------
-    PPOConfig
+    PPOConfig or IMPALAConfig
         CPU configuration with the policy model, environment and failed
         episode handling set up for the supplied problems.
 
@@ -228,7 +315,10 @@ def build_ppo_config(
     ValueError
         The two factory settings or scenario IDs are inconsistent, or the
         worker count, seed, discount, scoring mode, reward scale, timeout, logging
-        level or drop fraction is invalid.
+        level, drop fraction or algorithm is invalid. The package refuses an algorithm option name
+        or RLlib refuses its value.
+    TypeError
+        RLlib refuses the type of an algorithm option's value.
     """
     validate_scoring_settings(scoring, reward_scale)
     if (
@@ -238,6 +328,7 @@ def build_ppo_config(
     ):
         raise ValueError(f"num_env_runners must be from 0 to {MAX_ENV_RUNNERS}")
     validate_sample_timeout(sample_timeout_s)
+    check_algorithm_options(algorithm_options, algorithm)
     if isinstance(gamma, bool) or not isinstance(gamma, (int, float)) or not 0 < gamma <= 1:
         raise ValueError("gamma must be above 0 and at most 1")
     if log_level not in get_args(LogLevel):
@@ -251,8 +342,8 @@ def build_ppo_config(
         raise ValueError("scenario_factory requires nonempty scenario_ids")
     if scenario_factory is None and scenario_ids is not None:
         raise ValueError("scenario_ids requires a scenario_factory")
-    return (
-        PPOConfig()
+    config = (
+        _ALGORITHM_CONFIGS[algorithm]()
         .framework("torch")
         .environment(
             env=ProblemEnv,
@@ -295,19 +386,24 @@ def build_ppo_config(
         )
         .debugging(seed=seed, log_level=log_level, log_sys_usage=False)
     )
+    if algorithm == "impala":
+        config.reporting(min_time_s_per_iteration=None, min_sample_timesteps_per_iteration=train_batch_size)
+    if algorithm_options:
+        config.training(**algorithm_options)
+    return config
 
 
 @contextmanager
-def ppo_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None):
-    """Run PPO in a local Ray runtime for the duration of the context.
+def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None):
+    """Run the configured algorithm in a local Ray runtime for the duration of the context.
 
     On exit, stop the algorithm and shut down Ray, waiting for its
     processes. Restore the process's thread and environment settings.
 
     Parameters
     ----------
-    config : PPOConfig
-        PPO configuration, including the number of remote sampling workers.
+    config : AlgorithmConfig
+        Configuration from `build_training_config`, including the number of remote sampling workers.
     temp_dir : str or Path
         Directory for Tune output. Ray uses a separate temporary directory
         for runtime logs.
@@ -319,7 +415,7 @@ def ppo_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None)
 
     Yields
     ------
-    PPO
+    Algorithm
         Algorithm available inside the context manager.
 
     Raises
@@ -329,7 +425,7 @@ def ppo_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None)
         Windows temporary folder path is longer than 108 characters.
     """
     if ray.is_initialized():
-        raise RuntimeError("ppo_session needs its own local Ray runtime")
+        raise RuntimeError("training_session needs its own local Ray runtime")
     directory = Path(temp_dir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     settings = {
@@ -356,7 +452,7 @@ def ppo_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None)
                         _temp_dir=runtime_dir,
                         runtime_env={"env_vars": settings},
                     )
-                algo = PPO(config=config, storage=ppo_storage(directory))
+                algo = config.algo_class(config=config, storage=training_storage(directory))
                 yield algo
             finally:
                 try:
@@ -417,7 +513,7 @@ def _remove_ended_folders(parent):
                 path += ".gone"
                 os.rename(entry.path, path)
             _remove_marked(path)
-        except OSError:
+        except (OSError, RecursionError):
             continue
 
 

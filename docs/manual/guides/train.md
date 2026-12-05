@@ -30,6 +30,25 @@ environment active.
 The [settings reference](../reference/settings.md) lists the other fields,
 their defaults and the values they accept.
 
+## Choose the Algorithm
+
+PPO trains the policy by default. To train with IMPALA, add this line
+to your settings file.
+
+```yaml
+algorithm: impala
+```
+
+The algorithm is fixed for a run folder, so start a new run folder to
+change it. With `impala`, `minibatch_size` must be a multiple of 50,
+as the default is, and the trainer does not use `sample_timeout_s`.
+Put options for your chosen algorithm in
+[`algorithm_options`](../reference/settings.md#the-training).
+[From Episodes to a Policy](../concepts/training.md#from-episodes-to-a-policy)
+explains how a training iteration differs between the algorithms.
+The [IMPALA trial](../reference/limits.md#platforms-and-training)
+used one small case without tuning any settings.
+
 ## Start or Continue Training
 
 Start the first launch with your settings file.

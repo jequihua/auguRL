@@ -49,17 +49,55 @@ These settings govern policy updates, rewards and the information the policy see
 
 | Name | Default | Allowed values | Meaning |
 | --- | --- | --- | --- |
-| `train_batch_size` | `4000` | Positive integer | Target number of sampled steps per training iteration. |
+| `train_batch_size` | `4000` | Positive integer | Target number of sampled steps per training iteration. With `impala`, this is the minimum. |
 | `lr` | `0.0005` | Positive number | Learning rate for policy updates. |
 | `gamma` | `1.0` | Number above `0` and at most `1` | Weight the learner gives a reward one step later. |
 | `num_epochs` | `6` | Positive integer | Number of passes over a training batch. |
-| `minibatch_size` | `500` | Positive integer up to `train_batch_size` | Steps in each learner minibatch. |
+| `minibatch_size` | `500` | Positive integer up to `train_batch_size`. With `impala`, a multiple of 50. | Steps in each learner minibatch. |
+| `algorithm` | `ppo` | `ppo`, `impala` | RLlib algorithm that trains the policy. |
+| `algorithm_options` | `{}` | Mapping with string keys and finite JSON values | Training options passed to the chosen algorithm in RLlib as written. |
 | `hidden` | `32` | Positive integer | Width of the policy's hidden layers. |
 | `max_drop_fraction` | `0.05` | Number from zero to `0.05` inclusive | The trainer stops if the share of completed episodes it dropped after scoring failures exceeds this fraction. |
 | `scoring` | `every_step` | `every_step`, `end_only` | Score each choice or score only the complete plan and give zero reward on earlier steps. |
 | `reward_scale` | `initial_objective` | `initial_objective` for a positive empty-plan objective, `static` for any case | Scale rewards by the empty-plan objective or by the problem's fixed scale, respectively. |
 | `seed` | `42` | Integer from `0` to `4294967295` inclusive | Run seed. On the first launch, the seed plus `num_env_runners` must also fit in this range. |
 | `feature_groups` | `[geometry, surroundings, plan_surroundings, first_gain]` | List drawn from `plan`, `geometry`, `surroundings`, `plan_surroundings`, `first_gain`, `attributes`. Both surroundings groups require a scorer with an eight-neighbour connectivity recipe. Use `first_gain` only when the empty-plan objective is nonzero. | Candidate features for the policy. Plan features are always present, even with `[]`. The `attributes` group adds numeric candidate attributes. Without `first_gain`, a new run skips scoring candidates on their own. |
+
+The keys in `algorithm_options` are the training keywords of the chosen
+algorithm in RLlib. PPO takes `clip_param`, `entropy_coeff` and `lambda_`,
+for example. RLlib's reference lists the options that
+[PPO](https://docs.ray.io/en/releases-2.60.0/rllib/rllib-algorithms.html#ppo) and
+[IMPALA](https://docs.ray.io/en/releases-2.60.0/rllib/rllib-algorithms.html#impala)
+each add. The trainer refuses an unknown name before it
+creates the run folder. Set `lr`, `gamma`, `train_batch_size`, `num_epochs`
+and `minibatch_size` in their own settings. The trainer refuses these options
+in the mapping and, for PPO, a few others that the package keeps fixed.
+For IMPALA, the mapping accepts only `vtrace_clip_rho_threshold`,
+`vtrace_clip_pg_rho_threshold`, `vf_loss_coeff`, `entropy_coeff`, `grad_clip`,
+`grad_clip_by`, `learner_config_dict` and `timeout_s_sampler_manager`. The package
+checks only that values are finite JSON data, and RLlib checks few of them,
+so an unsuitable value may show up only during training or go unnoticed.
+You can write a number with an exponent, such as `1e-3`. If you mean text,
+put the value in quotes, as in `run_folder: '1e3'` for a folder named `1e3`.
+If RLlib refuses a value, the first launch stops after
+the trainer creates the run folder. Start a new run folder for the corrected
+value because the trainer refuses a different mapping when you continue a run.
+
+The algorithm is fixed for a run folder. The trainer refuses to continue
+the run with the other algorithm. It also refuses an option name as unknown
+if only the other algorithm has it. The package keeps RLlib's defaults for
+each algorithm, so `entropy_coeff` defaults to `0.0` for PPO and `0.01` for
+IMPALA.
+
+With `impala`, an iteration samples at least `train_batch_size` steps and
+can sample a few more. IMPALA updates the learner once for every
+`train_batch_size / 50` episodes, rounding the number of episodes up to
+a whole number. PPO updates the learner once per iteration. At each update,
+the learner makes `num_epochs` passes in minibatches of `minibatch_size`
+steps. If the episodes together contain fewer steps than a minibatch, the
+learner repeats them until it fills the minibatch. With ten-step episodes,
+IMPALA makes five updates per iteration. With episodes longer than 50 steps,
+an iteration can finish without an update.
 
 ## The Launch
 
@@ -69,7 +107,7 @@ settings, only `graphab_jar` and `java` may change.
 | Name | Default | Allowed values | Meaning |
 | --- | --- | --- | --- |
 | `num_env_runners` | `0` | Integer from `0` to `4096` inclusive or `auto` | Number of sampling workers. With zero, the main process samples. `auto` uses one worker fewer than the processors available to the process, up to 4096 workers. Before training starts, the trainer refuses a number that leaves no processor for the main process. |
-| `sample_timeout_s` | `1800.0` | Number from `1` to `604800` inclusive | Maximum wait for a remote sampling worker, in seconds. |
+| `sample_timeout_s` | `1800.0` | Number from `1` to `604800` inclusive | Maximum wait for a remote sampling worker, in seconds. IMPALA does not use this setting. |
 | `log_level` | `ERROR` | `DEBUG`, `INFO`, `WARN`, `WARNING`, `ERROR`, `CRITICAL` | RLlib logging level. |
 | `iterations` | `required` | Positive integer | Total target number of finished iterations across all launches. |
 | `best_policy_every` | `null` | Positive integer or `null` | Interval in iterations between scores of the preferred plan to find the best policy. With `null`, skip these checks. |

@@ -3,6 +3,9 @@
 account {#account}
 :   An [account](../concepts/problem.md#the-six-parts-of-a-problem) tracks one resource, such as money or the number of choices left.
 
+algorithm {#algorithm}
+:   The [algorithm](../concepts/training.md#from-episodes-to-a-policy) is the method RLlib uses to update the policy from sampled episodes. PPO is the default, and `algorithm: impala` selects IMPALA.
+
 anchors {#anchors}
 :   Each criterion has a [low and a high anchor](../concepts/several-outcomes.md#criteria-and-anchors). They set the scale for comparing gains across criteria.
 

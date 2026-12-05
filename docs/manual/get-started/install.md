@@ -24,7 +24,7 @@ The repository requests Python 3.11. By default, uv downloads a suitable
 interpreter if it cannot find one on your computer.
 [How uv selects Python](https://docs.astral.sh/uv/concepts/python-versions/).
 
-The `rl` extra adds Ray, whose library [RLlib](https://docs.ray.io/en/latest/rllib/index.html)
+The `rl` extra adds Ray, whose library [RLlib](https://docs.ray.io/en/releases-2.60.0/rllib/index.html)
 runs the training, as well as Gymnasium and PyTorch. Without it you can
 use the solvers and scorers. On 64-bit Windows with Python 3.11.9, the
 dependency downloads in `uv.lock` total about 377 MB for this command if the

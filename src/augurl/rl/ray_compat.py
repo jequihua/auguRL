@@ -1,4 +1,4 @@
-"""The private Ray interfaces needed by direct PPO sessions and their smoke test."""
+"""The private Ray interfaces needed by direct training sessions and their smoke test."""
 
 import copy
 import secrets
@@ -61,14 +61,14 @@ def windows_ray_start_ports():
 
 
 # Read against Ray 2.60.0. Keep these accesses here when reviewing a Ray upgrade.
-def ppo_storage(directory):
-    """Keep direct PPO output in its caller-owned directory.
+def training_storage(directory):
+    """Keep direct training output in its caller-owned directory.
 
     Ray 2.60.0's Trainable accepts StorageContext but no logger_creator or
     public storage-path argument. Tune's public RunConfig.storage_path applies
     to Tuner runs, not the direct Algorithm.train loop used here.
     """
-    return StorageContext(directory.as_posix(), "ppo", trial_dir_name="algorithm")
+    return StorageContext(directory.as_posix(), "training", trial_dir_name="algorithm")
 
 
 def local_runtime_processes():
@@ -76,7 +76,7 @@ def local_runtime_processes():
 
     Ray's public shutdown(wait_for_processes=True) owns cleanup, but exposes
     no process handles to independently check that the owned children exited.
-    Call before shutdown, while ppo_session owns an initialized local runtime.
+    Call before shutdown, while training_session owns an initialized local runtime.
     """
     node = cast(Node, worker._global_node)  # Ray sets the node during init and only clears it on shutdown.
     return [info.process for infos in node.all_processes.values() for info in infos]

@@ -4,6 +4,64 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.4.0
+
+5 December 2026.
+
+- **`algorithm_options`.** A new setting: a mapping of training options
+  that is passed to RLlib's PPO as written, such as `clip_param`,
+  `entropy_coeff` and `lambda_`. Its default, an empty mapping, trains
+  as before. Three kinds of names are refused before the run folder is
+  made: a name that RLlib's PPO does not know, a name that has a
+  setting of its own (`lr`, `gamma`, `train_batch_size`, `num_epochs`
+  and `minibatch_size`), and a few that the package keeps fixed. Of the
+  values the package checks only that they are finite JSON data.
+  `settings.json` of a run folder holds the mapping. A continuation
+  with another mapping is refused, and a run folder made before
+  continues with the empty one ("Settings File", under "The Training").
+- **`algorithm`.** A new setting with the values `ppo` and `impala`.
+  `ppo` is the default and trains as before. With `impala`, RLlib's
+  IMPALA trains the policy, with the settings of the package and RLlib's
+  own defaults for the rest. What differs with it: an iteration samples
+  at least `train_batch_size` steps; the learner is updated once for
+  every `train_batch_size / 50` episodes, which is several times in an
+  iteration when episodes are short, and an iteration with episodes of
+  more than 50 steps can pass without an update, whose record then
+  holds 0 under `rllib_steps_trained`; `minibatch_size` has to be a
+  multiple of 50; `sample_timeout_s` is not used; and
+  `algorithm_options` takes the names of IMPALA, of which eight pass.
+  The algorithm is fixed for a run folder: a continuation with the
+  other one is refused, and a run folder made before continues with
+  `ppo`. IMPALA was tried on one small case and nothing was tuned
+  ("Settings File", under "The Training"; "Limits and Support", the
+  row "Algorithms").
+- **Renamed, and no old name is kept.** `PPOSettings` is now
+  `TrainingSettings`, `PPOMethod` is `TrainingMethod`,
+  `build_ppo_config` is `build_training_config` and `ppo_session` is
+  `training_session`. Code that imports an old name fails. The method
+  of a run configuration is named `training` where it was `ppo`, and a
+  run configuration that names `ppo` is refused.
+- **The saved policy** of an iteration is taken from the learner, with
+  either algorithm. With PPO its weights are what they were.
+- **Numbers with an exponent.** A settings file may write a number as
+  `1e-3`. It was read as text before, and a setting such as `lr` was
+  refused. A value of this form that is meant as text, such as a
+  folder named `1e3`, now has to stand in quotes, also in the
+  settings file of a run that is continued.
+- **The designation solver** allows `1e-5` where it allowed `1e-9`
+  between the solver's value, the scored shortfall of its plan and the
+  bound. It refused about one right answer in 5,000 made-up tables,
+  because the solver itself works to about one millionth; the plan it
+  returns can be that much short of the best one ("Designation: Choose
+  Sites to Protect", under "Read the Certificate").
+- **Smaller changes.** `TrainingSettings` refuses a `minibatch_size`
+  above `train_batch_size` when it is made, in Python and in a run
+  configuration read from a file. `DEFAULT_PPO_SETTINGS` of
+  `augurl.rl.train`, which nothing read, is gone. Ray's own output of
+  a new launch lies in a folder `training` where it lay in `ppo`. On
+  Windows, a very deeply nested folder left by an earlier training no
+  longer stops the next one.
+
 ## 0.3.0
 
 3 December 2026.

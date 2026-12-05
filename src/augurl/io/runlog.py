@@ -29,7 +29,7 @@ import yaml
 from augurl.evaluate.base import validate_indicators
 from augurl.solve.baselines import SolveResult
 
-from .config import RunConfig
+from .config import RunConfig, SettingsDumper
 
 
 def _json(value) -> str:
@@ -132,7 +132,7 @@ class RunLog:
         self._started = perf_counter()
         try:
             (self.folder / "config.yaml").write_text(
-                yaml.safe_dump(self.config.model_dump(mode="json"), sort_keys=False),
+                yaml.dump(self.config.model_dump(mode="json"), Dumper=SettingsDumper, sort_keys=False),
                 encoding="utf-8",
             )
             records = []

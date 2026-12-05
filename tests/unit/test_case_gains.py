@@ -58,7 +58,7 @@ def test_package_accepts_study_folder_names(tmp_path, relative):
 def test_only_the_caller_scores_singletons_for_features(tmp_path, monkeypatch, groups):
     from ray import cloudpickle
 
-    from augurl.rl.train import ProblemEnv, build_ppo_config
+    from augurl.rl.train import ProblemEnv, build_training_config
 
     case = write_synthetic_case(tmp_path / "case", size=5, seed=17)
     settings = CaseTrainingSettings(
@@ -101,7 +101,7 @@ def test_only_the_caller_scores_singletons_for_features(tmp_path, monkeypatch, g
     assert resumed_features.initial_objective == record["empty_objective"]
     assert len(calls) == len(expected_units)
 
-    config = build_ppo_config(factory, feature_function=features).env_config
+    config = build_training_config(factory, feature_function=features).env_config
     # The local environment receives a config copy; remote workers receive a
     # serialized configuration. Even a copy after first use must travel cleanly.
     for transfer in (deepcopy, lambda values: cloudpickle.loads(cloudpickle.dumps(values))):
@@ -113,7 +113,7 @@ def test_only_the_caller_scores_singletons_for_features(tmp_path, monkeypatch, g
             else:
                 assert observation["units"].shape == (4, 2)
             env.reset(seed=42)
-    resumed_config = build_ppo_config(resumed_factory, feature_function=resumed_features).env_config
+    resumed_config = build_training_config(resumed_factory, feature_function=resumed_features).env_config
     with closing(ProblemEnv(resumed_config)) as env:
         env.reset(seed=42)
     assert len(calls) == len(expected_units)

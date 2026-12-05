@@ -20,17 +20,17 @@ from augurl.core import Budget, Units
 from augurl.families.connectivity import Kernel
 from augurl.families.connectivity.adapter import ReferenceEvaluator
 from augurl.families.connectivity.landscape import Restore, connectivity_landscape
-from augurl.io import PPOMethod, PPOSettings, RunConfig, RunLog
+from augurl.io import RunConfig, RunLog, TrainingMethod, TrainingSettings
 from augurl.problem import Problem
 from augurl.rl.callbacks import DropFailedEpisodes, DroppedEpisodeLimit, runner_episode_counts
 from augurl.rl.ray_compat import capture_learner_episodes, local_runtime_processes
 from augurl.rl.sampling import scenario_id_at
 from augurl.rl.train import (
     ProblemEnv,
-    build_ppo_config,
-    ppo_session,
+    build_training_config,
     ray_work_directory,
     runner_layout_episodes,
+    training_session,
 )
 from unit.training_child import report_ray_starts, run_training_child
 
@@ -49,8 +49,8 @@ def tiny_problem(limit=1):
 def test_default_scoring_and_reward_scale_without_explicit_settings():
     from augurl.rl.env import AugurlEnv
 
-    settings = PPOSettings()
-    config = build_ppo_config(tiny_problem)
+    settings = TrainingSettings()
+    config = build_training_config(tiny_problem)
     previous_threads = torch.get_num_threads()
     try:
         for env in (AugurlEnv(tiny_problem()), ProblemEnv({"problem_factory": tiny_problem})):
@@ -71,8 +71,8 @@ def test_scoring_and_reward_scale_settings_reach_the_environment():
     previous_threads = torch.get_num_threads()
     try:
         for overrides in ({}, {"scoring": "end_only", "reward_scale": "initial_objective"}):
-            settings = PPOSettings(**overrides)
-            config = build_ppo_config(lambda: tiny_problem(limit=2), **settings.model_dump())
+            settings = TrainingSettings(**overrides)
+            config = build_training_config(lambda: tiny_problem(limit=2), **settings.model_dump())
             assert config.env_config["scoring"] == overrides.get("scoring", "every_step")
             assert config.env_config["reward_scale"] == overrides.get("reward_scale", "static")
             env = ProblemEnv(config.env_config)
@@ -98,9 +98,9 @@ def test_scoring_and_reward_scale_settings_reach_the_environment():
             ("reward_scale", 1.0),
         ):
             with pytest.raises(ValueError, match=key):
-                PPOSettings(**{key: value})
+                TrainingSettings(**{key: value})
             with pytest.raises(ValueError, match=key):
-                build_ppo_config(tiny_problem, **{key: value})
+                build_training_config(tiny_problem, **{key: value})
             with pytest.raises(ValueError, match=key):
                 ProblemEnv({"problem_factory": tiny_problem, key: value})
     finally:
@@ -127,7 +127,7 @@ def test_rllib_runners_sample_all_five_layouts_across_sampling_calls(monkeypatch
             )
         return layouts
 
-    config = build_ppo_config(build_layouts, num_env_runners=2, hidden=8)
+    config = build_training_config(build_layouts, num_env_runners=2, hidden=8)
     original_reset = ProblemEnv.reset
 
     def record_reset_seed(env, *, seed=None, options=None):
@@ -208,12 +208,12 @@ def failing_problem():
 
 
 def run_smoke(directory):
-    config = build_ppo_config(failing_problem, train_batch_size=16, minibatch_size=8, num_epochs=1, hidden=8)
+    config = build_training_config(failing_problem, train_batch_size=16, minibatch_size=8, num_epochs=1, hidden=8)
     run_directory = directory / "ray"  # Regression: this is a valid study run name.
     ray_directory = ray_work_directory(run_directory)
     with (
-        RunLog(run_directory, RunConfig(name="smoke", methods=[PPOMethod()])) as log,
-        ppo_session(config, ray_directory) as algo,
+        RunLog(run_directory, RunConfig(name="smoke", methods=[TrainingMethod()])) as log,
+        training_session(config, ray_directory) as algo,
     ):
         assert not ray_directory.is_relative_to(run_directory)
         assert ray.is_initialized()
@@ -244,7 +244,7 @@ def run_smoke(directory):
                 algo.train()
         (result,) = results
         assert result["training_iteration"] == 1
-        log.write_iteration("ppo", 1, {"training_iteration": result["training_iteration"]})
+        log.write_iteration("training", 1, {"training_iteration": result["training_iteration"]})
         runner = result["env_runners"]
         assert runner["num_episodes_lifetime"] == 8
         assert math.isfinite(runner["episode_return_mean"])
@@ -309,7 +309,7 @@ def test_ppo_configuration_and_one_update_leave_no_runtime_or_scratch(tmp_path):
         assert not ray_work_directory(run_directory).is_relative_to(run_directory)
     with pytest.raises(ValueError, match="outside the run directory"):
         ray_work_directory(tmp_path / ".ray")
-    config = build_ppo_config(tiny_problem)
+    config = build_training_config(tiny_problem)
     assert config.gamma == 1.0
     assert config.batch_mode == "complete_episodes"
     assert config.num_env_runners == 0
@@ -323,10 +323,10 @@ def test_ppo_configuration_and_one_update_leave_no_runtime_or_scratch(tmp_path):
     assert config.env_config["max_drop_fraction"] == 0.05
     for invalid in (-1, 4097, True):
         with pytest.raises(ValueError, match="^num_env_runners must be from 0 to 4096$"):
-            build_ppo_config(tiny_problem, num_env_runners=invalid)
+            build_training_config(tiny_problem, num_env_runners=invalid)
     for invalid in (-0.01, 1, float("nan"), float("inf"), True):
         with pytest.raises(ValueError, match="max_drop_fraction"):
-            build_ppo_config(tiny_problem, max_drop_fraction=invalid)
+            build_training_config(tiny_problem, max_drop_fraction=invalid)
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="augurl-ppo-", dir=os.environ.get("VERIFICATION_SCRATCH")) as scratch:
         directory = Path(scratch)

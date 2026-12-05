@@ -13,7 +13,7 @@ from augurl.families.designation.habitat import HabitatEvaluator
 from augurl.families.designation.problem import designation_problem, toy_designation_problem
 from augurl.rl.callbacks import DropFailedEpisodes, DroppedEpisodeLimit, runner_episode_counts
 from augurl.rl.sampling import scenario_id_at
-from augurl.rl.train import ProblemEnv, build_ppo_config
+from augurl.rl.train import ProblemEnv, build_training_config
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +55,7 @@ def test_million_ids_are_lazy_explicit_resets_and_completed_counts(monkeypatch):
         return problem
 
     ids = range(1_000_000)
-    config = build_ppo_config(
+    config = build_training_config(
         scenario_factory=factory, scenario_ids=ids, feature_function=designation_features, max_units=40
     )
     env = ProblemEnv(EnvContext(config.env_config, worker_index=2))
@@ -106,7 +106,7 @@ def test_all_failed_first_steps_leave_no_samples_and_sampling_still_finishes(mon
         return original(evaluator, state)
 
     monkeypatch.setattr(HabitatEvaluator, "evaluate", fail_after_initial)
-    config = build_ppo_config(
+    config = build_training_config(
         lambda: toy_designation_problem(42),
         feature_function=designation_features,
         hidden=8,
@@ -160,7 +160,7 @@ def test_end_only_failure_drops_all_unscored_steps_and_counts_one_episode(monkey
 
     monkeypatch.setattr(HabitatEvaluator, "evaluate", fail_at_end)
     monkeypatch.setattr(DropFailedEpisodes, "on_sample_end", inspect_failed_episode)
-    config = build_ppo_config(
+    config = build_training_config(
         lambda: designation_problem([[1], [1], [1]], [1, 1, 1], {"a": 3}, {"a": 1}, 3),
         feature_function=designation_features,
         scoring="end_only",

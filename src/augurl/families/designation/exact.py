@@ -18,6 +18,9 @@ from augurl.solve.baselines import SolveResult
 from .habitat import HabitatEvaluator, habitat_indicator_name
 from .shortfall import ShortfallObjective
 
+# Ten times the absolute gap of the solver, which the caller cannot set.
+_TOLERANCE = 1e-5
+
 
 class CertificateError(RuntimeError):
     """An error in a solver result, its feasibility checks or a regret bound."""
@@ -40,10 +43,10 @@ class MilpResult(SolveResult):
         Time spent in the solver call, in seconds.
     objective : float
         Solver's weighted shortfall for the incumbent, checked against the
-        problem score to absolute tolerance `1e-9`.
+        problem score to absolute tolerance `1e-5`.
     bound : float
         Solver's lower bound on minimum weighted shortfall. The check
-        accepts a bound up to `1e-9` above the incumbent objective. For
+        accepts a bound up to `1e-5` above the incumbent objective. For
         an optimum with no selectable units, the objective supplies the bound.
     gap : float
         Raw difference `objective - bound`, which can be slightly negative
@@ -121,7 +124,7 @@ def solve_designation(
     MilpResult
         Checked incumbent and its bound. A limit stop can return a feasible
         plan with a remaining gap. The solver's objective and the negative
-        of the plan's fresh score must agree to within `1e-9`.
+        of the plan's fresh score must agree to within `1e-5`.
 
     Raises
     ------
@@ -211,13 +214,13 @@ def solve_designation(
     except ValueError as exc:
         raise CertificateError(f"solver plan is invalid: {exc}") from exc
     objective = _result_number(result, "fun")
-    if not math.isfinite(score.objective) or abs(-score.objective - objective) > 1e-9:
-        raise CertificateError("problem shortfall and solver objective differ by more than 1e-9")
+    if not math.isfinite(score.objective) or abs(-score.objective - objective) > _TOLERANCE:
+        raise CertificateError("problem shortfall and solver objective differ by more than 1e-5")
     # With no selectable units this is a continuous problem. SciPy omits MIP
     # fields, but an optimal LP status proves fun is its bound as well.
     bound = objective if n == 0 and status == 0 else _result_number(result, "mip_dual_bound")
     relative_gap = 0.0 if n == 0 and status == 0 else _result_number(result, "mip_gap")
-    if bound > objective + 1e-9:
+    if bound > objective + _TOLERANCE:
         raise CertificateError("solver bound is worse than its objective")
     if relative_gap < 0:
         raise CertificateError("solver relative gap must be nonnegative")
@@ -252,14 +255,14 @@ def regret_bracket(shortfall: float, result: MilpResult) -> tuple[float, float]:
     tuple[float, float]
         The first endpoint is `max(0, shortfall - result.objective)`. The
         second is the signed difference `shortfall - result.bound`. The
-        checks allow an absolute tolerance of `1e-9`, so the second value
+        checks allow an absolute tolerance of `1e-5`, so the second value
         can be negative or fall below the first.
 
     Raises
     ------
     CertificateError
         The supplied shortfall is invalid or falls below the solver's bound
-        by more than `1e-9`.
+        by more than `1e-5`.
     """
     if (
         isinstance(shortfall, (bool, np.bool_))
@@ -268,6 +271,6 @@ def regret_bracket(shortfall: float, result: MilpResult) -> tuple[float, float]:
         or shortfall < 0
     ):
         raise CertificateError("plan shortfall must be finite and nonnegative")
-    if shortfall < result.bound - 1e-9:
+    if shortfall < result.bound - _TOLERANCE:
         raise CertificateError("plan shortfall is below the solver bound")
     return max(0.0, shortfall - result.objective), shortfall - result.bound

@@ -1,11 +1,13 @@
 """Closed, typed settings for the methods currently provided by augurl."""
 
+import math
 import os
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
 
@@ -68,6 +70,19 @@ def validate_sample_timeout(value: object) -> int | float:
     return value
 
 
+class SettingsLoader(yaml.SafeLoader):
+    """Read settings with exponent notation for numbers."""
+
+
+class SettingsDumper(yaml.SafeDumper):
+    """Quote text that a settings reader would interpret as a number."""
+
+
+_EXPONENT_NUMBER = ("tag:yaml.org,2002:float", re.compile(r"[-+]?[0-9]+[eE][-+]?[0-9]+$"), list("-+0123456789"))
+SettingsLoader.add_implicit_resolver(*_EXPONENT_NUMBER)
+SettingsDumper.add_implicit_resolver(*_EXPONENT_NUMBER)
+
+
 class _ConfigModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
@@ -76,8 +91,8 @@ class BaselineSettings(_ConfigModel):
     """An empty settings model for a baseline method in a run configuration."""
 
 
-class PPOSettings(_ConfigModel):
-    """Sampling, learning and scoring settings for a PPO policy.
+class TrainingSettings(_ConfigModel):
+    """Sampling, learning and scoring settings for a policy trained with PPO or IMPALA.
 
     Attributes
     ----------
@@ -86,7 +101,8 @@ class PPOSettings(_ConfigModel):
         to leave one processor for the main process. Zero samples in the
         local process.
     train_batch_size : int
-        Target number of sampled steps in one training batch.
+        Target number of sampled steps in one training batch. With `impala`, the least number of steps sampled in an
+        iteration, and the learner is updated once for every `train_batch_size / 50` episodes.
     lr : float
         Positive learning rate.
     gamma : float
@@ -94,7 +110,11 @@ class PPOSettings(_ConfigModel):
     num_epochs : int
         Number of passes over the batch.
     minibatch_size : int
-        Number of steps per learner minibatch.
+        Number of steps per learner minibatch, at most `train_batch_size`. With `impala`, a multiple of 50.
+    algorithm : str
+        RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`. The default is `"ppo"`.
+    algorithm_options : dict
+        Training options of the chosen algorithm in RLlib, passed on as written. The default is an empty mapping.
     hidden : int
         Width of the model's hidden layers.
     max_drop_fraction : float
@@ -107,7 +127,7 @@ class PPOSettings(_ConfigModel):
         `"static"` uses the problem's fixed reward scale.
         `"initial_objective"` uses the positive empty-plan objective.
     sample_timeout_s : float
-        Maximum wait for remote sampling, from 1 to 604800 seconds.
+        Maximum wait for remote sampling, from 1 to 604800 seconds. Not used with `impala`.
     log_level : str
         RLlib logging level, `"ERROR"` by default.
     """
@@ -118,6 +138,8 @@ class PPOSettings(_ConfigModel):
     gamma: float = Field(default=1.0, gt=0, le=1, allow_inf_nan=False)
     num_epochs: int = Field(default=6, gt=0)
     minibatch_size: int = Field(default=500, gt=0)
+    algorithm: Literal["ppo", "impala"] = "ppo"
+    algorithm_options: dict[str, JsonValue] = Field(default_factory=dict)
     hidden: int = Field(default=32, gt=0)
     max_drop_fraction: float = Field(default=0.05, ge=0, lt=1, allow_inf_nan=False)
     scoring: Literal["every_step", "end_only"] = DEFAULT_SCORING
@@ -125,9 +147,36 @@ class PPOSettings(_ConfigModel):
     sample_timeout_s: Annotated[float, BeforeValidator(validate_sample_timeout)] = 60.0
     log_level: LogLevel = "ERROR"
 
+    @field_validator("algorithm_options")
+    @classmethod
+    def _finite_algorithm_options(cls, options: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        """Check numbers inside the validated JSON data."""
+        pending = list(options.values())
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                pending.extend(value.values())
+            elif isinstance(value, list):
+                pending.extend(value)
+            elif isinstance(value, float) and not math.isfinite(value):
+                raise ValueError("algorithm_options requires finite numbers")
+        return options
 
-class RunSettings(PPOSettings):
-    """PPO settings, output folder and limits for a training launch.
+    @model_validator(mode="after")
+    def _check_batch_sizes(self):
+        if self.minibatch_size > self.train_batch_size:
+            raise ValueError("minibatch_size must not exceed train_batch_size")
+        return self
+
+    @model_validator(mode="after")
+    def _check_algorithm_minibatch(self):
+        if self.algorithm == "impala" and self.minibatch_size % 50:
+            raise ValueError("with algorithm impala, minibatch_size must be a multiple of 50")
+        return self
+
+
+class RunSettings(TrainingSettings):
+    """Training settings, output folder and limits for a training launch.
 
     Attributes
     ----------
@@ -136,7 +185,8 @@ class RunSettings(PPOSettings):
         to leave one processor for the main process. Zero samples in the
         local process.
     train_batch_size : int
-        Target number of sampled steps in one training batch.
+        Target number of sampled steps in one training batch. With `impala`, the least number of steps sampled in an
+        iteration, and the learner is updated once for every `train_batch_size / 50` episodes.
     lr : float
         Positive learning rate.
     gamma : float
@@ -144,7 +194,11 @@ class RunSettings(PPOSettings):
     num_epochs : int
         Number of passes over the batch.
     minibatch_size : int
-        Number of steps per learner minibatch, at most `train_batch_size`.
+        Number of steps per learner minibatch, at most `train_batch_size`. With `impala`, a multiple of 50.
+    algorithm : str
+        RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`. The default is `"ppo"`.
+    algorithm_options : dict
+        Training options of the chosen algorithm in RLlib, passed on as written. The default is an empty mapping.
     hidden : int
         Width of the model's hidden layers.
     max_drop_fraction : float
@@ -157,7 +211,7 @@ class RunSettings(PPOSettings):
         `"static"` uses the problem's fixed reward scale.
         `"initial_objective"` uses the positive empty-plan objective.
     sample_timeout_s : float
-        Maximum wait for remote sampling, from 1 to 604800 seconds.
+        Maximum wait for remote sampling, from 1 to 604800 seconds. Not used with `impala`.
     log_level : str
         RLlib logging level, `"ERROR"` by default.
     run_folder : Path
@@ -188,12 +242,6 @@ class RunSettings(PPOSettings):
             raise ValueError("run_folder must be a nonempty path")
         return Path(value).resolve()
 
-    @model_validator(mode="after")
-    def _check_batch_sizes(self):
-        if self.minibatch_size > self.train_batch_size:
-            raise ValueError("minibatch_size must not exceed train_batch_size")
-        return self
-
 
 class BaselineMethod(_ConfigModel):
     """A baseline solver named in a run configuration.
@@ -218,22 +266,22 @@ class BaselineMethod(_ConfigModel):
     settings: BaselineSettings = Field(default_factory=BaselineSettings)
 
 
-class PPOMethod(_ConfigModel):
-    """A PPO training method named in a run configuration.
+class TrainingMethod(_ConfigModel):
+    """A training method named in a run configuration.
 
     Attributes
     ----------
     name : str
-        Method name, `ppo`.
-    settings : PPOSettings
-        Training options. Omit for the defaults in `PPOSettings`.
+        Method name, `training`.
+    settings : TrainingSettings
+        Training options. Omit for the defaults in `TrainingSettings`.
     """
 
-    name: Literal["ppo"] = "ppo"
-    settings: PPOSettings = Field(default_factory=PPOSettings)
+    name: Literal["training"] = "training"
+    settings: TrainingSettings = Field(default_factory=TrainingSettings)
 
 
-MethodConfig = Annotated[BaselineMethod | PPOMethod, Field(discriminator="name")]
+MethodConfig = Annotated[BaselineMethod | TrainingMethod, Field(discriminator="name")]
 
 
 class RunConfig(_ConfigModel):
@@ -246,7 +294,7 @@ class RunConfig(_ConfigModel):
         may also be full stops, underscores or hyphens.
     seed : int
         Nonnegative random seed, 42 by default.
-    methods : list of BaselineMethod or PPOMethod
+    methods : list of BaselineMethod or TrainingMethod
         One or more methods with their settings.
     """
 
@@ -269,4 +317,4 @@ class RunConfig(_ConfigModel):
             Validated settings for this run.
         """
         with Path(path).open(encoding="utf-8") as stream:
-            return cls.model_validate(yaml.safe_load(stream))
+            return cls.model_validate(yaml.load(stream, Loader=SettingsLoader))

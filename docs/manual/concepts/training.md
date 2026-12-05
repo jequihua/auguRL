@@ -104,13 +104,30 @@ rewards.
 
 ## From Episodes to a Policy
 
-In one iteration of proximal policy optimisation (PPO), sampling workers
-play complete episodes with the current policy. The batch size
+The package uses proximal policy optimisation (PPO) unless you choose
+another algorithm with the `algorithm` setting. In one PPO iteration,
+sampling workers play complete episodes with the current policy. The batch size
 (`train_batch_size`) is the target number of sampled steps. PPO uses the
 batch to adjust the probabilities so that choices with better returns
 than expected become more likely. The next iteration samples with the
 updated policy. The setting `num_env_runners` counts remote sampling
 workers. At zero, the main process plays the episodes itself.
+
+Each algorithm has further options, such as the PPO setting for how much
+one update should change the probabilities of the choices.
+The package uses the defaults from [Ray RLlib](https://docs.ray.io/en/releases-2.60.0/rllib/index.html)
+unless you set these options in [`algorithm_options`](../reference/settings.md#the-training).
+
+With `algorithm: impala`, the package trains with IMPALA (importance
+weighted actor-learner architecture). Sampling workers play episodes
+without waiting for the learner, and the learner corrects for episodes
+played with an older policy. Each iteration samples at least
+`train_batch_size` steps. With short episodes the learner updates the
+policy several times per iteration. With episodes longer than 50 steps,
+an iteration can pass without an update, as the
+[training settings](../reference/settings.md#the-training) explain.
+IMPALA was [tried on one small case](../reference/limits.md#platforms-and-training)
+with no tuning.
 
 If a scorer fails during an episode, training drops that whole episode
 from the batch. At each iteration the trainer checks what share of the
@@ -136,3 +153,11 @@ case. For your own comparison, [run a solver](../guides/solvers.md) on the
 same problem. Compare its plan with the preferred plan using the same
 measure, scorer and recipe for both. If the solver uses the lesson's Python
 training recipe, use the preferred plan's `python_training` row.
+
+The preferred plan's gain alone tells you little about how much a policy
+has learned. In the [algorithm trial](../reference/limits.md#platforms-and-training),
+each of the six trained policies had a preferred-plan gain of 379 per cent.
+In the first sitting, a policy that training left unchanged had the same
+gain. The median gain of the sampled plans ranged from 353 to 371 per cent
+for the trained policies and was 138 per cent for the unchanged policy,
+the same as for random plans. Compare the draws as well as the preferred plan.

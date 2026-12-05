@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import yaml
+from learner_algorithm import algorithm_with_learner
 
 from augurl import __version__
 from augurl.__main__ import main
@@ -29,7 +30,6 @@ def completed(tmp_path, monkeypatch, request):
         seed=2**32 - 1,
         **getattr(request, "param", {}),
     )
-    algorithm = MagicMock()
 
     def save(path, **kwargs):
         path = Path(path)
@@ -45,11 +45,13 @@ def completed(tmp_path, monkeypatch, request):
             gains.write_bytes(b"{}")
         return lambda: None, None
 
+    module = MagicMock()
+    module.save_to_path.side_effect = save
+    algorithm = algorithm_with_learner(module)
     algorithm.save_to_path.side_effect = save
-    algorithm.get_module.return_value.save_to_path.side_effect = save
     session = MagicMock()
     session.return_value.__enter__.return_value = algorithm
-    monkeypatch.setattr(run_training, "ppo_session", session)
+    monkeypatch.setattr(run_training, "training_session", session)
     monkeypatch.setattr(case_training, "prepare_case", prepare)
     monkeypatch.setattr(run_training, "library_versions", lambda: {})
     monkeypatch.setattr(
@@ -108,7 +110,9 @@ def failed_preparation(tmp_path, monkeypatch):
     prepare_case = MagicMock(wraps=prepare, side_effect=FileNotFoundError("missing case input"))
     monkeypatch.setattr(case_training, "prepare_case", prepare_case)
     monkeypatch.setattr(run_training, "library_versions", lambda: {})
-    monkeypatch.setattr(run_training, "ppo_session", MagicMock())
+    session = MagicMock()
+    session.return_value.__enter__.return_value = algorithm_with_learner()
+    monkeypatch.setattr(run_training, "training_session", session)
     monkeypatch.setattr(
         run_training,
         "iteration_record",
@@ -260,12 +264,71 @@ def test_continuation_refuses_a_changed_discount(completed):
     algorithm.train.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "completed, other_algorithm",
+    [({"algorithm": "impala"}, "ppo"), ({}, "impala")],
+    indirect=["completed"],
+    ids=["impala", "legacy"],
+)
+def test_continuation_keeps_original_algorithm(completed, other_algorithm):
+    settings, _, _ = completed
+    if "algorithm" not in settings.model_fields_set:
+        path = settings.run_folder / "settings.json"
+        saved = json.loads(path.read_bytes())
+        del saved["algorithm"]
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    updated = settings.model_copy(update={"iterations": 2})
+    with pytest.raises(ValueError) as error:
+        case_training.train_case(updated.model_copy(update={"algorithm": other_algorithm}), continue_run=True)
+    assert str(error.value) == "cannot change algorithm when continuing a run"
+    resumed = case_training.train_case(updated, continue_run=True)
+    assert resumed["iterations"] == 2
+
+
+@pytest.mark.parametrize("completed", [{"algorithm_options": {"clip_param": 0.2, "kl_coeff": 0.3}}], indirect=True)
+def test_continuation_accepts_reordered_algorithm_options(completed):
+    settings, _, _ = completed
+    updated = settings.model_copy(update={"iterations": 2, "algorithm_options": {"kl_coeff": 0.3, "clip_param": 0.2}})
+    resumed = case_training.train_case(updated, continue_run=True)
+    assert resumed["iterations"] == 2
+
+
+@pytest.mark.parametrize("completed", [{"algorithm_options": {"clip_param": 0.2, "kl_coeff": 0.3}}], indirect=True)
+@pytest.mark.parametrize("options", [{"clip_param": 0.3, "kl_coeff": 0.3}, {}])
+def test_continuation_refuses_changed_algorithm_options(completed, options):
+    settings, _, _ = completed
+    with pytest.raises(ValueError) as error:
+        case_training.train_case(settings.model_copy(update={"algorithm_options": options}), continue_run=True)
+    assert str(error.value) == "cannot change algorithm_options when continuing a run"
+
+
+@pytest.fixture
+def run_saved_without_algorithm_options(completed):
+    settings, _, _ = completed
+    path = settings.run_folder / "settings.json"
+    path.write_text(settings.model_dump_json(exclude={"algorithm_options"}), encoding="utf-8")
+    return settings
+
+
+def test_continuation_without_saved_algorithm_options_uses_default(run_saved_without_algorithm_options):
+    settings = run_saved_without_algorithm_options.model_copy(update={"iterations": 2})
+    resumed = case_training.train_case(settings, continue_run=True)
+    assert resumed["iterations"] == 2
+
+
+def test_continuation_without_saved_algorithm_options_refuses_new_option(run_saved_without_algorithm_options):
+    settings = run_saved_without_algorithm_options.model_copy(update={"algorithm_options": {"clip_param": 0.2}})
+    with pytest.raises(ValueError) as error:
+        case_training.train_case(settings, continue_run=True)
+    assert str(error.value) == "cannot change algorithm_options when continuing a run"
+
+
 def test_run_saved_before_discount_setting_continues(completed):
     settings, _, algorithm = completed
     path = settings.run_folder / "settings.json"
     path.write_text(settings.model_dump_json(exclude={"gamma"}))
     resumed = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
-    assert run_training.ppo_session.call_args.args[0].gamma == 1.0
+    assert run_training.training_session.call_args.args[0].gamma == 1.0
     assert resumed["iterations"] == 2
     assert algorithm.train.call_count == 2
 
@@ -414,7 +477,7 @@ def test_continuation_adds_workers_at_maximum_run_seed(completed, source, tmp_pa
     assert summary["iterations"] == 2
     assert summary["launches"][1]["status"] == "finished"
     assert algorithm.train.call_count == 2
-    first, second = [call.args[0] for call in run_training.ppo_session.call_args_list]
+    first, second = [call.args[0] for call in run_training.training_session.call_args_list]
     assert (first.seed, first.num_env_runners) == (2**32 - 1, 0)
     assert (second.seed, second.num_env_runners) == (8192, 1)
 
@@ -473,7 +536,7 @@ def test_failed_launch_keeps_ray_directory_after_retry(completed, monkeypatch, t
         on_runtime_error(retained)
         raise RuntimeError("worker failed")
 
-    monkeypatch.setattr(run_training, "ppo_session", failed_session)
+    monkeypatch.setattr(run_training, "training_session", failed_session)
     with pytest.raises(RuntimeError, match="worker failed"):
         case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
     path = settings.run_folder / "summary.json"

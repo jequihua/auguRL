@@ -11,10 +11,11 @@ training and give you plans to compare with the policy's. The example below
 uses a solver to make a first plan by choosing two sites to restore for
 habitat connectivity.
 
-Training runs on [Ray RLlib](https://docs.ray.io/en/latest/rllib/index.html),
+Training runs on [Ray RLlib](https://docs.ray.io/en/releases-2.60.0/rllib/index.html),
 an open-source library for reinforcement learning at scale. With sampling
 workers, auguRL uses it to play many episodes at once on the processors of
-one machine.
+one machine. RLlib's [PPO](concepts/training.md#from-episodes-to-a-policy)
+trains the policy unless you choose IMPALA.
 
 <figure markdown="span">
   ![Diagram in three stages. A planning problem, made of sites, interventions, a budget and an objective, goes to one of two routes, a solver or a policy trained from scored plans. Either route gives a plan, and each plan gets a score.](figures/problem-to-plan.svg){ width="720" }

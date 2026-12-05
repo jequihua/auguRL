@@ -111,7 +111,7 @@ class ReferenceEvaluator:
         *,
         kernel: Kernel | None = None,
     ):
-        # Keep the existing corridor callers usable outside this slice's boundary.
+        # Keep the keyword `kernel` working for existing callers.
         if kernel is not None:
             if recipe is not None:
                 raise ValueError("recipe and kernel cannot both be supplied")

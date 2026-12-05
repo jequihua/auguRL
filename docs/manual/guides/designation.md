@@ -52,8 +52,12 @@ minimises the same shortfall. Its `objective` is the solver's shortfall
 for a feasible plan, and `bound` is its reported lower bound on the best
 possible shortfall. Read `gap` as the raw difference `objective - bound`.
 A positive gap gives an upper limit on how much the plan could improve.
-The certificate check accepts a bound up to `1e-9` above the objective,
-so a small negative gap means the two agree within that tolerance. Here
+The certificate check accepts a bound up to `1e-5` above the objective,
+so a small negative gap means the two agree within that tolerance.
+The solver works to about one millionth. Its `objective` can differ from
+the scored shortfall of its plan by that much, and the plan's shortfall
+can exceed the best achievable shortfall by that much. The certificate
+checks allow `1e-5` to account for these differences. Here
 the value and bound are both zero to the precision shown. Protecting
 sites `1` and `2` meets both targets within budget. Several plans
 may attain the same minimum.

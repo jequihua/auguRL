@@ -80,6 +80,30 @@ def test_iteration_uses_only_delivered_samples_and_excludes_failed_returns():
     assert iteration_record(result, iteration, 0.25)["scores_empty_plan"] == 0
 
 
+def test_iteration_records_steps_when_the_learner_has_no_update():
+    runner = SimpleNamespace(config=SimpleNamespace(batch_mode="complete_episodes"), _done_episodes_for_metrics=[])
+    worker, learner = MetricsLogger(), MetricsLogger(root=True)
+    sample = episode([1, 2], scores=2, scores_empty_plan=1, score_routes={"full": 2}, scoring_seconds=0.25)
+    CaseTrainingCallbacks().on_sample_end(env_runner=runner, samples=[sample], metrics_logger=worker)
+    learner.aggregate([worker.reduce()], key="env_runners")
+    result = learner.reduce(compile=True)
+    result["env_runners"]["num_env_steps_sampled"] = 2
+    result["fault_tolerance"] = {"num_env_runners_dropped_lifetime": 0}
+    result["scenario_sampling"] = {"completed": 1, "dropped": 0}
+
+    other_fields = []
+    for metrics, expected_steps in [
+        ({}, 0),
+        ({"learners": {}}, 0),
+        ({"learners": {"__all_modules__": {"num_env_steps_trained": float("nan")}}}, 0),
+        ({"learners": {"__all_modules__": {"num_env_steps_trained": 10}}}, 10),
+    ]:
+        row = iteration_record({**result, **metrics}, 1, 0.25)
+        assert row.pop("rllib_steps_trained") == expected_steps
+        other_fields.append(row)
+    assert other_fields[0] == other_fields[1] == other_fields[2] == other_fields[3]
+
+
 def test_iteration_score_routes_and_scoring_seconds():
     callback = CaseTrainingCallbacks()
     runner = SimpleNamespace(config=SimpleNamespace(batch_mode="complete_episodes"), _done_episodes_for_metrics=[])

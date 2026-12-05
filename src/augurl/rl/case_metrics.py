@@ -1,4 +1,4 @@
-"""Per-iteration records for PPO training on a case folder."""
+"""Per-iteration records for training on a case folder."""
 
 import math
 from collections import Counter
@@ -47,7 +47,7 @@ def configure_case_callbacks(config, last_record=None):
 
 
 class EpisodeCounts:
-    """A serial Ray actor shared by all sampling workers in one PPO session."""
+    """A serial Ray actor shared by all sampling workers in one training session."""
 
     def __init__(self, completed=0, dropped=0):
         self.completed = completed
@@ -62,12 +62,12 @@ class EpisodeCounts:
 
 
 class CaseTrainingCallbacks(DropFailedEpisodes):
-    """Count completed episodes independently of the answers delivered to PPO."""
+    """Count completed episodes independently of the answers delivered to the algorithm."""
 
     _counts = None
 
     def on_algorithm_init(self, *, algorithm, **kwargs):
-        # ppo_session starts a private local runtime for each run. The driver
+        # training_session starts a private local runtime for each run. The driver
         # owns this actor, so a replacement sampling worker finds the same counts.
         counter = ray.remote(  # pyright: ignore[reportCallIssue]  # Ray's remote overload omits the actor name option.
             num_cpus=0, name=_COUNTER_NAME
@@ -156,6 +156,7 @@ def iteration_record(result, iteration, seconds):
         for route, value in returns.get("score_routes", {}).items()
         if isinstance(value, (int, float, np.integer, np.floating)) and value > 0
     }
+    steps_trained = result.get("learners", {}).get("__all_modules__", {}).get("num_env_steps_trained", 0)
     return {
         "iteration": iteration,
         "seconds": seconds,
@@ -169,7 +170,7 @@ def iteration_record(result, iteration, seconds):
         "episode_return_mean": float(returns["sum"]) / count,
         "episode_return_max": float(returns["max"]),
         "rllib_steps_sampled": int(runners["num_env_steps_sampled"]),
-        "rllib_steps_trained": int(result["learners"]["__all_modules__"]["num_env_steps_trained"]),
+        "rllib_steps_trained": int(steps_trained) if math.isfinite(steps_trained) else 0,
         "rllib_worker_answers_dropped_lifetime": int(result["fault_tolerance"]["num_env_runners_dropped_lifetime"]),
         "dropped_episodes_iteration": int(returns["dropped"]),
         "episodes": int(result["scenario_sampling"]["completed"]),

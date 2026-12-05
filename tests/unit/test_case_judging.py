@@ -83,6 +83,8 @@ def preferred_run(tmp_path, monkeypatch):
 
 
 def test_preferred_plans_share_one_problem_until_the_last_policy(preferred_run):
+    from learner_algorithm import algorithm_with_learner
+
     settings, summary, load, log, closed = preferred_run
 
     def load_policy(path):
@@ -90,7 +92,8 @@ def test_preferred_plans_share_one_problem_until_the_last_policy(preferred_run):
         return load.return_value
 
     load.side_effect = load_policy
-    assert run_iterations(Mock(), settings, monotonic(), summary, preferred_plan_scorer) == "iteration_limit"
+    algo = algorithm_with_learner()
+    assert run_iterations(algo, settings, monotonic(), summary, preferred_plan_scorer) == "iteration_limit"
     folder = settings.run_folder
     assert load.call_args_list == [
         call((folder / f"checkpoints/iteration_{number:04d}").as_posix()) for number in (3, 4, 5)
@@ -104,8 +107,10 @@ def test_preferred_plans_share_one_problem_until_the_last_policy(preferred_run):
 
 
 def test_preferred_plan_problem_closes_when_the_next_iteration_fails(preferred_run):
+    from learner_algorithm import algorithm_with_learner
+
     settings, summary, _, _, closed = preferred_run
-    algo = Mock()
+    algo = algorithm_with_learner()
     algo.train.side_effect = [None, RuntimeError("training failed")]
     with pytest.raises(RuntimeError, match="training failed"):
         run_iterations(algo, settings, monotonic(), summary, preferred_plan_scorer)

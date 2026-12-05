@@ -40,7 +40,7 @@ class _CaseFeatures:
         self._features = None
 
     def __reduce__(self):
-        # Ray and PPO copy/serialize the configuration for environments and checkpoints.
+        # Ray and RLlib copy/serialize the configuration for environments and checkpoints.
         # A prepared Problem contains mapping proxies and belongs to its environment.
         return type(self), (self.unit_ids, self.initial_objective, self.gains, self.groups, self.identity)
 
@@ -224,7 +224,7 @@ def _score_in_processes(factory, actions, count, folder):
 
 
 def prepare_case(settings, *, reuse_gains=False):
-    """Score each legal singleton once when first_gain is used and return the PPO problem and feature callables.
+    """Score each legal singleton once when first_gain is used and return the training problem and feature callables.
 
     Gains are in case-file unit order, relative to the empty objective. A zero
     empty objective requires static rewards and observations without first_gain.

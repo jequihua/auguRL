@@ -68,6 +68,30 @@ def test_only_marked_runtime_folders_are_removed(parent, monkeypatch):
         assert set(parent.iterdir()) == {Path(directory), plain_file, *kept}
 
 
+def test_a_deep_ended_folder_does_not_prevent_other_removals(tmp_path, monkeypatch):
+    deep = tmp_path / "ar-aaaaaaaa"
+    other = tmp_path / "ar-bbbbbbbb"
+    for folder in (deep, other):
+        folder.mkdir()
+        (folder / "augurl-ended").touch()
+        (folder / "keep.log").write_bytes(b"driver log")
+
+    gone = deep.with_suffix(".gone")
+    remove_tree = train.shutil.rmtree
+
+    def refuse_deep(path, **options):
+        if Path(path).parent == gone:
+            raise RecursionError
+        remove_tree(path, **options)
+
+    monkeypatch.setattr(train.shutil, "rmtree", refuse_deep)
+    train._remove_ended_folders(tmp_path)
+    assert not deep.exists()
+    assert _contents(gone) == {"augurl-ended": b"", "keep.log": b"driver log"}
+    assert not other.exists()
+    assert not other.with_suffix(".gone").exists()
+
+
 def test_only_a_successful_runtime_marks_its_remaining_folder(parent, monkeypatch):
     monkeypatch.setattr(train.sys, "platform", "win32")
     monkeypatch.setattr(train.shutil, "rmtree", Mock())

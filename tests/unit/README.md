@@ -11,6 +11,9 @@ on the generated case, restores it for a second iteration, and judges the last
 checkpoint.
 The test `test_block_patch_training` trains two short PPO iterations on a
 generated case with block patches and judges the last checkpoint.
+The test `test_impala_saves_learner_policy_across_continuation` trains two
+IMPALA iterations, continues for a third and judges the last checkpoint. It
+compares each saved policy with the learner's weights for that iteration.
 The test `test_every_step_counts_and_best_policy_after_continuation` trains one
 iteration, continues for a second, and judges the preferred plan of the best
 checkpoint. The test `test_end_only_counts_without_best_policy` trains one

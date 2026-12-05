@@ -7,14 +7,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
+from learner_algorithm import algorithm_with_learner
 from training_child import report_ray_starts, run_training_child
 
 from augurl.io.runlog import write_json
 from augurl.io.synthetic import write_synthetic_case
+from augurl.rl.case_resume import save_checkpoints
 from augurl.rl.case_settings import CaseTrainingSettings
 from augurl.rl.case_training import train_case
 from augurl.rl.run_training import run_iterations
-from augurl.rl.train import ppo_session, ray_runtime_directory
+from augurl.rl.train import ray_runtime_directory, training_session
 
 
 @pytest.mark.parametrize(
@@ -28,7 +30,8 @@ from augurl.rl.train import ppo_session, ray_runtime_directory
 def test_time_rule_keeps_only_eligible_iterations(tmp_path, clock, started, published, reason):
     (tmp_path / "iterations").mkdir()
     settings = SimpleNamespace(run_folder=tmp_path, hours=100 / 3600, iterations=3)
-    algo = Mock()
+    module = Mock()
+    algo = algorithm_with_learner(module)
     summary = {
         "iterations": 0,
         "launches": [{"launch": 1, "elapsed_hours": 0, "status": "training", "lost_iteration": None}],
@@ -42,7 +45,7 @@ def test_time_rule_keeps_only_eligible_iterations(tmp_path, clock, started, publ
     ):
         assert run_iterations(algo, settings, 0, summary) == reason
     assert algo.train.call_count == started
-    assert algo.get_module.return_value.save_to_path.call_count == published
+    assert module.save_to_path.call_count == published
     assert algo.save_to_path.call_count == published
     assert summary["iterations"] == published
     assert len(list((tmp_path / "iterations").iterdir())) == published
@@ -87,9 +90,10 @@ def test_periodic_policy_scoring_time_counts_towards_admission(tmp_path, monkeyp
     monkeypatch.setattr(
         "augurl.rl.run_training.iteration_record", lambda result, iteration, seconds: {"seconds": seconds}
     )
-    algo = Mock()
+    module = Mock()
+    module.save_to_path.side_effect = save_policy
+    algo = algorithm_with_learner(module)
     algo.train.side_effect = train
-    algo.get_module.return_value.save_to_path.side_effect = save_policy
 
     assert (
         run_iterations(algo, settings, 0, summary, lambda settings: nullcontext(score_preferred))
@@ -106,6 +110,14 @@ def test_periodic_policy_scoring_time_counts_towards_admission(tmp_path, monkeyp
     assert second["preferred_plan"] == {"polygons": [2, 1], "objective": 0.75, "PC": 0.75}
     assert summary["longest_iteration_seconds"] == 34
     assert summary["best"] == {"iteration": 2, "objective": 0.75, "checkpoint": second["checkpoint"]}
+
+
+def test_save_checkpoints_publishes_the_learner_module(tmp_path):
+    module = Mock()
+    module.save_to_path.side_effect = lambda path: (Path(path) / "policy").write_bytes(b"learner")
+    paths = save_checkpoints(algorithm_with_learner(module), tmp_path, launch=1, iteration=1)
+    module.save_to_path.assert_called_once()
+    assert (tmp_path / paths["checkpoint"] / "policy").read_bytes() == b"learner"
 
 
 @pytest.mark.parametrize("length", [109, 108])
@@ -141,11 +153,10 @@ def test_linux_ray_socket_root_is_independent_of_long_run_folder(tmp_path):
         ) as allocate,
         patch("augurl.rl.train.shutil.rmtree") as cleanup,
         patch("augurl.rl.train.ray") as ray,
-        patch("augurl.rl.train.PPO"),
-        patch("augurl.rl.train.ppo_storage") as storage,
+        patch("augurl.rl.train.training_storage") as storage,
     ):
         ray.is_initialized.return_value = False
-        with ppo_session(SimpleNamespace(num_env_runners=0), long_run):
+        with training_session(SimpleNamespace(num_env_runners=0, algo_class=Mock()), long_run):
             selected = ray.init.call_args.kwargs["_temp_dir"]
             assert selected == "/tmp/ar-12345678"
             assert len(selected.encode()) <= 60
@@ -168,16 +179,20 @@ def test_failed_training_names_retained_ray_logs(tmp_path, tmp_path_factory):
     def start_ray(**kwargs):
         (Path(kwargs["_temp_dir"]) / "worker.log").write_text("diagnostic")
 
+    def failing_session(config, directory, **kwargs):
+        config.algo_class = Mock()
+        config.algo_class.return_value.train.side_effect = RuntimeError("worker failed")
+        return training_session(config, directory, **kwargs)
+
     with (
         patch("augurl.rl.train.tempfile.gettempdir", return_value=str(parent)),
         patch("augurl.rl.train.tempfile.mkdtemp", return_value=str(runtime)),
         patch("augurl.rl.train.ray") as ray,
-        patch("augurl.rl.train.ppo_storage"),
-        patch("augurl.rl.train.PPO") as ppo,
+        patch("augurl.rl.train.training_storage"),
+        patch("augurl.rl.run_training.training_session", failing_session),
     ):
         ray.is_initialized.return_value = False
         ray.init.side_effect = start_ray
-        ppo.return_value.train.side_effect = RuntimeError("worker failed")
         with pytest.raises(RuntimeError, match="worker failed"):
             train_case(settings)
     summary = json.loads((settings.run_folder / "summary.json").read_text())

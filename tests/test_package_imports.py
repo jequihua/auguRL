@@ -1,10 +1,12 @@
 """The package skeleton and the boundary around optional RL dependencies."""
 
 import importlib
+import re
 import subprocess
 import sys
 import textwrap
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 import augurl
@@ -13,6 +15,23 @@ import augurl
 def test_package_version_matches_project_file():
     with (Path(__file__).parents[1] / "pyproject.toml").open("rb") as stream:
         assert augurl.__version__ == tomllib.load(stream)["project"]["version"]
+
+
+def test_release_files_match_project_version_and_date():
+    root = Path(__file__).parents[1]
+    with (root / "pyproject.toml").open("rb") as stream:
+        version = tomllib.load(stream)["project"]["version"]
+    citation = (root / "CITATION.cff").read_text(encoding="utf-8").splitlines()
+    assert [line for line in citation if line.startswith("version: ")] == [f"version: {version}"]
+
+    changes = (root / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+    heading = next(i for i, line in enumerate(changes) if re.fullmatch(r"## [0-9]+\.[0-9]+\.[0-9]+", line))
+    assert changes[heading] == f"## {version}"
+    assert changes[heading + 1] == ""
+    date_line = changes[heading + 2]
+    assert re.fullmatch(r"[1-9][0-9]? [A-Z][a-z]+ [0-9]{4}\.", date_line)
+    date = datetime.strptime(date_line[:-1], "%d %B %Y").date()
+    assert [line for line in citation if line.startswith("date-released:")] == [f'date-released: "{date.isoformat()}"']
 
 
 def test_architecture_packages_import():

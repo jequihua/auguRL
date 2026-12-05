@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 from augurl.families.connectivity import study_recipe, training_recipe
-from augurl.io import PPOSettings
+from augurl.io import TrainingSettings
 from augurl.rl.case_settings import CaseTrainingSettings, build_case_producer, case_study_recipe
 from augurl.rl.case_training import train_case
 
@@ -18,7 +18,7 @@ def required(tmp_path):
 
 def test_case_training_defaults(required):
     settings = CaseTrainingSettings(**required)
-    ppo = PPOSettings().model_dump()
+    ppo = TrainingSettings().model_dump()
     ppo.update(reward_scale="initial_objective", sample_timeout_s=1800.0)
     assert settings.model_dump(include=set(ppo)) == ppo
     assert settings.seed == 42
@@ -107,6 +107,56 @@ def test_settings_file_accepts_whole_number_discount(tmp_path):
     path = tmp_path / "settings.yaml"
     path.write_text("case_folder: case\nrun_folder: run\nbudget: 2\ndistance: 4\niterations: 1\nhours: 1\ngamma: 1\n")
     assert CaseTrainingSettings.from_yaml(path).gamma == 1.0
+
+
+@pytest.mark.parametrize("minibatch", [None, 120])
+def test_settings_file_selects_impala(tmp_path, minibatch):
+    path = tmp_path / "settings.yaml"
+    values = dict(case_folder="case", run_folder="run", budget=2, distance=4, iterations=1, hours=1, algorithm="impala")
+    if minibatch is not None:
+        values["minibatch_size"] = minibatch
+    path.write_text(yaml.safe_dump(values), encoding="utf-8")
+    if minibatch is None:
+        assert CaseTrainingSettings.from_yaml(path).algorithm == "impala"
+    else:
+        with pytest.raises(ValueError, match="with algorithm impala, minibatch_size must be a multiple of 50"):
+            CaseTrainingSettings.from_yaml(path)
+
+
+@pytest.fixture
+def settings_file(tmp_path):
+    path = tmp_path / "settings.yaml"
+
+    def write(field):
+        path.write_text(
+            "case_folder: case\nrun_folder: run\nbudget: 2\ndistance: 4\niterations: 1\nhours: 1\n" + field + "\n",
+            encoding="utf-8",
+        )
+        return path
+
+    return write
+
+
+@pytest.mark.parametrize("value, expected", [("1e-3", 0.001), ("5E-4", 0.0005), ("1.0e-3", 0.001), ("0.001", 0.001)])
+def test_settings_file_reads_numeric_learning_rate(settings_file, value, expected):
+    assert CaseTrainingSettings.from_yaml(settings_file(f"lr: {value}")).lr == expected
+
+
+@pytest.mark.parametrize("value", ["'1e-3'", "1e", "1e-3x"])
+def test_settings_file_refuses_text_learning_rate(settings_file, value):
+    with pytest.raises(ValueError, match="lr"):
+        CaseTrainingSettings.from_yaml(settings_file(f"lr: {value}"))
+
+
+def test_settings_file_requires_finite_algorithm_options(settings_file):
+    with pytest.raises(ValueError, match="algorithm_options"):
+        CaseTrainingSettings.from_yaml(settings_file("algorithm_options: {clip_param: .nan}"))
+
+
+@pytest.mark.parametrize("value", ["0.2", "2e-1", "2E-1", "+2e-1"])
+def test_settings_file_reads_numeric_algorithm_options(settings_file, value):
+    path = settings_file(f"algorithm_options: {{clip_param: {value}}}")
+    assert CaseTrainingSettings.from_yaml(path).algorithm_options == {"clip_param": 0.2}
 
 
 def test_yaml_anchors_relative_paths_and_preserves_absolute_paths(required, tmp_path):

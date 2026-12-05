@@ -123,6 +123,8 @@ def start_launch(settings, summary, submitted):
 
 def save_checkpoints(algo, folder, launch, iteration):
     """Save both Ray checkpoints before publishing the iteration that uses them."""
+    from ray.rllib.core import DEFAULT_MODULE_ID
+
     state = f"s/{launch}-{iteration}"
     state_path = folder / state
     state_path.mkdir(parents=True)
@@ -137,6 +139,7 @@ def save_checkpoints(algo, folder, launch, iteration):
     with tempfile.TemporaryDirectory(dir=folder) as stage:
         module = Path(stage) / "p"
         module.mkdir()
-        algo.get_module().save_to_path(module.as_posix())
+        policy = next(iter(algo.learner_group.foreach_learner(lambda learner: learner.module[DEFAULT_MODULE_ID]))).get()
+        policy.save_to_path(module.as_posix())
         module.rename(checkpoint)
     return {"checkpoint": checkpoint.relative_to(folder).as_posix(), "state_checkpoint": state}
