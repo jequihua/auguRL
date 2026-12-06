@@ -2,9 +2,10 @@
 
 import hashlib
 import json
+import math
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from numbers import Integral
 from pathlib import Path
 from typing import cast
@@ -16,6 +17,7 @@ from rasterio.crs import CRS
 from rasterio.errors import CRSError
 
 from augurl.core import Budget, Landscape, Units
+from augurl.core.budget import amount
 from augurl.evaluate import Evaluator
 from augurl.families.connectivity.adapter import ReferenceEvaluator
 from augurl.families.connectivity.landscape import (
@@ -138,9 +140,49 @@ def _dbf_id(value):
     return value
 
 
+def _budget_limits(budget) -> dict[str, int | float]:
+    limits = dict(budget) if isinstance(budget, Mapping) else {"selections": budget}
+    if not limits or limits.keys() - {"selections", "money"}:
+        raise ValueError("budget must name selections, money or both")
+    if "selections" in limits:
+        selections = limits["selections"]
+        if isinstance(selections, bool) or not isinstance(selections, Integral) or selections < 0:
+            raise ValueError("budget in selections must be a nonnegative integer")
+        limits["selections"] = int(selections)
+    if "money" in limits:
+        try:
+            limits["money"] = amount(limits["money"], "budget in money")
+        except OverflowError:
+            raise ValueError("budget in money must be finite and nonnegative") from None
+    return limits
+
+
+def _landscape_with_cost(rasters, cell_size):
+    landscape = connectivity_from_rasters(rasters, cell_size)
+    cost = rasters["cost"].astype(float).filled(np.nan)
+    return replace(landscape, layers={**landscape.layers, "cost": cost})
+
+
+def _units_with_cost(landscape, units, restore):
+    habitat = landscape.layers["habitat"]
+    cost = landscape.layers["cost"]
+    unit_costs = []
+    invalid_ids = []
+    for unit_id in units.ids:
+        cells = restore.restored_cells(units, unit_id)
+        costs = cost.flat[cells[~habitat.flat[cells]]]
+        if not np.isfinite(costs).all() or (costs < 0).any():
+            invalid_ids.append(unit_id)
+        unit_costs.append(costs)
+    if invalid_ids:
+        raise ValueError(f"cost: missing, negative or non-finite costs in cells to restore for IDs {invalid_ids}")
+    totals = np.array([math.fsum(costs) for costs in unit_costs], dtype=np.float64)
+    return replace(units, attributes={**units.attributes, "restoration_cost": totals})
+
+
 def load_problem(
     case_folder: str | Path,
-    budget: int,
+    budget: int | Mapping[str, int | float],
     recipe: ConnectivityRecipe | None = None,
     *,
     producer: Evaluator | None = None,
@@ -159,10 +201,14 @@ def load_problem(
     case_folder : str or Path
         Folder containing `<case>_habitat.tif`, `<case>_resistance.tif`
         and `<case>_candidates.shp` with its companion files. The resolved
-        folder's name supplies `<case>`.
-    budget : int
-        Nonnegative number of selections. Restoring one unit costs one
-        selection.
+        folder's name supplies `<case>`. With money in the budget,
+        the folder also holds `<case>_cost.tif`.
+    budget : int or Mapping[str, int | float]
+        Nonnegative number of selections, or a mapping with `selections`,
+        `money` or both. Restoring one unit costs one selection. Its cost
+        in money is the sum of the cost raster over the cells that its
+        restoration turns into habitat. The units keep this sum in the
+        `restoration_cost` attribute.
     recipe : ConnectivityRecipe or None
         Recipe for the reference scorer. Although the default is `None`,
         the reference scorer requires a recipe. You can omit it when
@@ -191,18 +237,28 @@ def load_problem(
     ValueError
         The budget is invalid, neither a producer nor a recipe was
         supplied, the reference scorer does not support the recipe,
-        or a candidate would restore a cell outside the domain.
+        or a candidate would restore a cell outside the domain. A budget
+        in money lacks its cost raster, or a cell to restore lacks a
+        finite nonnegative cost.
     """
-    if isinstance(budget, bool) or not isinstance(budget, Integral) or budget < 0:
-        raise ValueError("budget in selections must be a nonnegative integer")
+    limits = _budget_limits(budget)
+    layer_names = CONNECTIVITY_LAYERS
+    build_landscape = connectivity_from_rasters
+    if "money" in limits:
+        case = Path(case_folder).resolve()
+        cost_path = case / f"{case.name}_cost.tif"
+        if not cost_path.is_file():
+            raise ValueError(f"cost: a budget in money needs {cost_path.name}")
+        layer_names = (*CONNECTIVITY_LAYERS, "cost")
+        build_landscape = _landscape_with_cost
     if producer is None and recipe is None:
         raise ValueError("recipe is required unless a producer is supplied")
     evaluator = ReferenceEvaluator(recipe) if producer is None else producer
     try:
         landscape, units = load_case(
             case_folder,
-            CONNECTIVITY_LAYERS,
-            connectivity_from_rasters,
+            layer_names,
+            build_landscape,
             cache_dir=cache_dir,
             case_identity=case_identity,
         )
@@ -212,11 +268,16 @@ def load_problem(
         for unit_id in units.ids:
             if np.isnan(resistance.flat[restore.restored_cells(units, unit_id)]).any():
                 raise ValueError(f"candidates: restoration for ID {unit_id} enters outside cells")
+        if "money" in limits:
+            units = _units_with_cost(landscape, units, restore)
+            landscape = replace(landscape, layers={name: landscape.layers[name] for name in CONNECTIVITY_LAYERS})
+            costs: dict[str, str | int] = {"money": "restoration_cost"}
+            if "selections" in limits:
+                costs["selections"] = 1
+            restore = Restore(restore.eligible, habitat_resistance=1, costs=costs)
         if objective is None:
             objective = Objective(recipe.metric) if recipe is not None else Objective()
-        return Problem(
-            landscape, units, {"restore": restore}, Budget({"selections": int(budget)}), evaluator, objective
-        )
+        return Problem(landscape, units, {"restore": restore}, Budget(limits), evaluator, objective)
     except BaseException:
         if producer is None:
             evaluator.close()

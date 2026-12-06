@@ -30,8 +30,10 @@ choice for it.
 For candidate polygons in a restoration case, the policy sees a row per
 candidate. The `plan` features always show whether each candidate has
 been selected and whether it is available. Across the whole case the
-policy sees the share of the budget left and the share of candidates
-selected. The `unit_valid_mask` distinguishes real rows from padding.
+policy sees the share left of each account of the budget and the share
+of candidates selected. With money in the budget, each row ends with
+the candidate's cost as a share of the money budget. The `unit_valid_mask`
+distinguishes real rows from padding.
 
 | Feature group | What the row tells the policy |
 | --- | --- |
@@ -39,7 +41,7 @@ selected. The `unit_valid_mask` distinguishes real rows from padding.
 | `surroundings` | Counts of starting habitat cells outside the footprint within three distances. |
 | `plan_surroundings` | Counts of cells the plan has restored in those same neighbourhoods. |
 | `first_gain` | The gain from choosing this candidate alone, relative to the empty-plan objective. |
-| `attributes` | Numeric columns from the candidates file, in their original units. |
+| `attributes` | Numeric columns from the candidates file, in their original units. These columns exclude the cost the loader keeps as `restoration_cost`. |
 
 The [training settings](../reference/settings.md#the-training) include the
 first four feature groups by default.

@@ -21,13 +21,13 @@ def write_synthetic_case(folder: str | Path, size: int, seed: int) -> Path:
     size : int
         Number of one-metre cells along each side, at least three.
     seed : int
-        Nonnegative random seed for the patch rows, resistance values and
-        four distinct one-cell candidate polygons.
+        Nonnegative random seed for the patch rows, resistance values,
+        four distinct one-cell candidate polygons and restoration costs.
 
     Returns
     -------
     Path
-        Folder containing the habitat and resistance rasters and the
+        Folder containing the habitat, resistance and cost rasters and the
         projected candidate shapefile.
 
     Raises
@@ -48,6 +48,7 @@ def write_synthetic_case(folder: str | Path, size: int, seed: int) -> Path:
     resistance = rng.integers(2, 10, size=habitat.shape, dtype=np.uint8)
     resistance[habitat == 1] = 1
     cells = rng.choice(np.flatnonzero(habitat == 0), size=4, replace=False)
+    cost = np.array([100, 250, 900], dtype=np.uint16)[rng.integers(3, size=habitat.shape)]
 
     case = Path(folder)
     case.mkdir(parents=True, exist_ok=True)
@@ -55,7 +56,7 @@ def write_synthetic_case(folder: str | Path, size: int, seed: int) -> Path:
         raise FileExistsError(f"case folder must be empty: {case}")
     crs = CRS.from_epsg(3035)
     transform = Affine(1, 0, 0, 0, -1, size)
-    for layer, values in (("habitat", habitat), ("resistance", resistance)):
+    for layer, values in (("habitat", habitat), ("resistance", resistance), ("cost", cost)):
         with rasterio.open(
             case / f"{case.name}_{layer}.tif",
             "w",

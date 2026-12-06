@@ -18,7 +18,7 @@ environment active.
 
 | Setting | What to choose for your case |
 | --- | --- |
-| `budget` | Set the maximum number of candidate polygons a plan may restore to the number of sites you can fund. Each choice spends one selection. |
+| `budget` | Set the maximum number of candidate polygons a plan may restore to the number of sites you can fund. Each choice spends one selection. Use a [budget mapping](money-budget.md) to limit spending alone or together with the number of selections. |
 | `distance` | Give the dispersal distance in cost units on your resistance raster. Choose it together with the probability of reaching that distance for the species you are modelling. |
 | `probability` | Set the probability of dispersal at `distance`, between zero and one, excluding both ends. A higher value gives distant patches more weight. |
 | `cutoff` | The Python scorer omits pairs below this probability. Use zero for all pairs, or a positive cutoff if you can accept the omitted contribution in exchange for shorter searches. |

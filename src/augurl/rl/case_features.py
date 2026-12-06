@@ -50,7 +50,14 @@ class _CaseFeatures:
                 problem.initial_score.objective, self.initial_objective, rel_tol=1e-9
             ):
                 raise ValueError("case differs from the case scored for the first gains")
-            features = RestorationFeatures(groups=self.groups, attributes=tuple(problem.units.attributes))
+            cost_attributes = {
+                cost
+                for intervention in problem.interventions.values()
+                for cost in intervention.costs.values()
+                if isinstance(cost, str)
+            }
+            attributes = tuple(name for name in problem.units.attributes if name not in cost_attributes)
+            features = RestorationFeatures(groups=self.groups, attributes=attributes)
             if "first_gain" in self.groups:
                 features.supply_first_gains(problem, self.gains)
             self._features = features

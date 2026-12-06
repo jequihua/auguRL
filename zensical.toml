@@ -34,6 +34,7 @@ nav = [
     { "Train, Continue and Judge" = "guides/train.md" },
     { "Score with Graphab" = "guides/graphab.md" },
     { "Use Block Patches" = "guides/block-patches.md" },
+    { "Restore within a Money Budget" = "guides/money-budget.md" },
     { "Run on a Cluster Node" = "guides/cluster.md" },
     { "Solve Without Learning" = "guides/solvers.md" },
     { "Designation: Choose Sites to Protect" = "guides/designation.md" },

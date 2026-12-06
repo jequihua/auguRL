@@ -9,9 +9,9 @@ Relative paths in the settings start at the folder containing the YAML file.
 
 | Name | Default | Allowed values | Meaning |
 | --- | --- | --- | --- |
-| `case_folder` | `required` | Folder path | Folder with the habitat and resistance rasters and the candidate polygons. |
+| `case_folder` | `required` | Folder path | Folder with the habitat and resistance rasters and the candidate polygons. A budget in money also needs the cost raster here. |
 | `run_folder` | `required` | Folder path | [Run folder](../concepts/run-folder.md) for settings, checkpoints and results. A first launch needs a new or empty folder. On the command line, `train` can supply this path with `--run-folder`. |
-| `budget` | `required` | Positive integer | Maximum number of candidate polygons in a plan. |
+| `budget` | `required` | Positive integer, or a mapping with `selections`, `money` or both | An integer sets the maximum number of candidate polygons in a plan. In a mapping, give `selections` as a positive integer for that limit, `money` as a positive number in the currency of the cost raster, or both. A [budget in money](../guides/money-budget.md) needs the cost raster in the case folder. |
 
 ## Connectivity
 
@@ -61,7 +61,7 @@ These settings govern policy updates, rewards and the information the policy see
 | `scoring` | `every_step` | `every_step`, `end_only` | Score each choice or score only the complete plan and give zero reward on earlier steps. |
 | `reward_scale` | `initial_objective` | `initial_objective` for a positive empty-plan objective, `static` for any case | Scale rewards by the empty-plan objective or by the problem's fixed scale, respectively. |
 | `seed` | `42` | Integer from `0` to `4294967295` inclusive | Run seed. On the first launch, the seed plus `num_env_runners` must also fit in this range. |
-| `feature_groups` | `[geometry, surroundings, plan_surroundings, first_gain]` | List drawn from `plan`, `geometry`, `surroundings`, `plan_surroundings`, `first_gain`, `attributes`. Both surroundings groups require a scorer with an eight-neighbour connectivity recipe. Use `first_gain` only when the empty-plan objective is nonzero. | Candidate features for the policy. Plan features are always present, even with `[]`. The `attributes` group adds numeric candidate attributes. Without `first_gain`, a new run skips scoring candidates on their own. |
+| `feature_groups` | `[geometry, surroundings, plan_surroundings, first_gain]` | List drawn from `plan`, `geometry`, `surroundings`, `plan_surroundings`, `first_gain`, `attributes`. Both surroundings groups require a scorer with an eight-neighbour connectivity recipe. Use `first_gain` only when the empty-plan objective is nonzero. | Candidate features for the policy. Plan features are always present, even with `[]`. The `attributes` group adds the numeric columns of the candidates file. Without `first_gain`, a new run skips scoring candidates on their own. |
 
 The keys in `algorithm_options` are the training keywords of the chosen
 algorithm in RLlib. PPO takes `clip_param`, `entropy_coeff` and `lambda_`,

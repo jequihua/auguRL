@@ -48,6 +48,7 @@ PAGE_ORDER = [
     ("Train, Continue and Judge", "guides/train.md"),
     ("Score with Graphab", "guides/graphab.md"),
     ("Use Block Patches", "guides/block-patches.md"),
+    ("Restore within a Money Budget", "guides/money-budget.md"),
     ("Run on a Cluster Node", "guides/cluster.md"),
     ("Solve Without Learning", "guides/solvers.md"),
     ("Designation: Choose Sites to Protect", "guides/designation.md"),
@@ -141,6 +142,9 @@ PAGE_LINKS = [
     ("reference/api/rl.md", "concepts/training.md"),
     ("reference/api/connectivity.md", "concepts/connectivity.md"),
     ("reference/api/designation.md", "guides/designation.md"),
+    ("guides/money-budget.md", "guides/case-folder.md"),
+    ("guides/case-folder.md", "guides/money-budget.md"),
+    ("guides/money-budget.md", "reference/settings.md"),
 ]
 
 GLOSSARY_TERMS = [
@@ -267,6 +271,7 @@ def test_navigation_groups():
                 {"Train, Continue and Judge": "guides/train.md"},
                 {"Score with Graphab": "guides/graphab.md"},
                 {"Use Block Patches": "guides/block-patches.md"},
+                {"Restore within a Money Budget": "guides/money-budget.md"},
                 {"Run on a Cluster Node": "guides/cluster.md"},
                 {"Solve Without Learning": "guides/solvers.md"},
                 {"Designation: Choose Sites to Protect": "guides/designation.md"},

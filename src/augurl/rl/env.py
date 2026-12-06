@@ -40,7 +40,8 @@ class AugurlEnv(gym.Env):
     order and a channel for cells with an available choice. The global vector
     holds balances in account-name order (zero for missing accounts), steps
     left and the last scored objective. Steps left is bounded by available
-    choices, the remaining `selections` balance and any action limit.
+    choices, the remaining `selections` balance when the budget has that
+    account, and any action limit.
 
     In raster mode, each unit with an available choice must cover exactly
     one whole cell so `Units.cell` can locate it. The returned
@@ -275,7 +276,9 @@ class AugurlEnv(gym.Env):
             mask[:count] = [(name, unit_id) in available for unit_id in ids]
             return {"units": units, "global": glob.copy(), "action_mask": mask, "unit_valid_mask": valid}
         mask = np.asarray([action in available for action in self.actions], dtype=np.float32)
-        steps_left = min(len(available), score.state.balances.get("selections", 0))
+        steps_left = len(available)
+        if "selections" in score.state.balances:
+            steps_left = min(steps_left, score.state.balances["selections"])
         if problem.end_rule.max_actions is not None:
             steps_left = min(steps_left, problem.end_rule.max_actions - len(score.plan.choices))
         return {

@@ -28,7 +28,9 @@ class RestorationFeatures:
     Call it with the problem and the score of the current plan. It returns
     one row per unit and a global vector. Each row starts with whether the
     unit is selected and whether it is available. The global vector holds
-    the fraction of selections remaining and the fraction of units selected.
+    the fraction left of each budget account, in name order, and the
+    fraction of units selected. With money in the budget, each row ends
+    with the unit's charge in money divided by the money limit.
     A zero denominator gives a zero fraction.
 
     Parameters
@@ -96,8 +98,9 @@ class RestorationFeatures:
         Parameters
         ----------
         problem : Problem
-            Problem with one restoration intervention charging one selection
-            per choice. The surroundings groups require a connectivity recipe
+            Problem with one restoration intervention that charges each budget
+            account, one selection per choice, money, or both.
+            The surroundings groups require a connectivity recipe
             with eight-neighbour movement. The first-gain group requires a
             nonzero starting objective.
 
@@ -114,13 +117,18 @@ class RestorationFeatures:
         for known, prepared in self._prepared:
             if known is problem:
                 return prepared
+        limits = problem.budget.limits
         if (
             len(problem.interventions) != 1
             or not isinstance(restore := next(iter(problem.interventions.values())), Restore)
-            or set(problem.budget.limits) != {"selections"}
-            or restore.costs != {"selections": 1}
+            or limits.keys() not in ({"selections"}, {"money"}, {"selections", "money"})
+            or restore.costs.keys() != limits.keys()
+            or restore.costs.get("selections", 1) != 1
         ):
-            raise ValueError("restoration features need one restore and a budget in selections")
+            raise ValueError(
+                "restoration features need one restore that charges the budget's accounts: "
+                "one selection a choice, money, or both"
+            )
         missing = set(self.attributes) - set(problem.units.attributes)
         if "attributes" in self.groups and missing:
             raise ValueError(f"unknown unit attributes: {sorted(missing)}")
@@ -192,6 +200,10 @@ class RestorationFeatures:
             columns.append(gain)
         if "attributes" in self.groups:
             columns.extend(np.asarray(units.attributes[name], dtype=float)[:, None] for name in self.attributes)
+        if "money" in limits:
+            limit = limits["money"]
+            money = [restore.charges(units, unit_id)["money"] / limit if limit else 0 for unit_id in units.ids]
+            columns.append(np.asarray(money))
         prepared = _PreparedRestoration(np.column_stack(columns), neighborhoods, plan_columns, distances, evaluations)
         self._prepared.append((problem, prepared))
         return prepared
@@ -208,8 +220,7 @@ class RestorationFeatures:
         if "plan_surroundings" in self.groups:
             restored = (score.state.layers["habitat"] & ~problem.landscape.layers["habitat"]).ravel()
             rows[:, prepared.plan_columns] = np.column_stack([near @ restored for near in prepared.neighborhoods])
-        budget = problem.budget.limits["selections"]
-        glob = np.asarray(
-            [score.state.balances["selections"] / budget if budget else 0, rows[:, 0].mean() if ids else 0]
-        )
-        return rows, glob
+        remaining = [
+            score.state.balances[name] / limit if limit else 0 for name, limit in sorted(problem.budget.limits.items())
+        ]
+        return rows, np.asarray([*remaining, rows[:, 0].mean() if ids else 0])

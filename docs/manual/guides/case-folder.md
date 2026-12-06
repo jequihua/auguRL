@@ -13,9 +13,10 @@ Use the folder name as the prefix of each input file. For a folder called
 | --- | --- |
 | `my_case_habitat.tif` | A single band with `1` for habitat and `0` for other land. Mask cells outside the study area as missing. |
 | `my_case_resistance.tif` | A single band with a positive, finite cost for crossing each cell. On land outside habitat, missing, non-finite or nonpositive values mark a barrier. The loader sets every habitat cell's resistance to one, whatever value the raster holds there. |
+| `my_case_cost.tif` | A single band with the cost of restoring each cell. You need it only for a [budget in money](money-budget.md). |
 | `my_case_candidates.shp` | The candidate polygons, with matching `.shx`, `.dbf` and `.prj` files. If the table uses an encoding other than UTF-8, supply its name in a `.cpg` file. |
 
-Use the same projected coordinate system in metres for all three inputs.
+Use the same projected coordinate system in metres for all the inputs.
 Align the rasters on one north-up grid with square cells, the same dimensions
 and origin, and no rotation.
 
@@ -48,9 +49,10 @@ python examples/check_case.py
 ```
 
 [`write_synthetic_case`][augurl.io.synthetic.write_synthetic_case] writes
-two rasters and four candidates in a temporary folder.
-[`load_problem`][augurl.io.load_problem] reads them using a connectivity
-recipe and a budget of two selections.
+three rasters and four candidates in a temporary folder.
+[`load_problem`][augurl.io.load_problem] reads the habitat and resistance
+rasters and the candidates using a connectivity recipe and a budget of two
+selections.
 
 ```python
 --8<-- "examples/check_case.py"

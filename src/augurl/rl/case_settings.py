@@ -1,5 +1,6 @@
 """Validated settings for training a restoration policy on one case folder."""
 
+import math
 import shutil
 from collections.abc import Collection, Mapping
 from copy import deepcopy
@@ -83,8 +84,10 @@ class CaseTrainingSettings(TrainingSettings):
         Input folder with the case rasters and candidate polygons.
     run_folder : Path
         Folder for settings, iteration records, checkpoints and results.
-    budget : int
-        Positive limit on the number of candidate polygons selected.
+    budget : int or dict
+        Positive limit on the number of candidate polygons selected, or a
+        mapping with a positive integer `selections`, a positive finite
+        `money` in the currency of the cost raster, or both.
     distance : float
         Positive dispersal distance in cost units.
     iterations : int
@@ -123,7 +126,7 @@ class CaseTrainingSettings(TrainingSettings):
         Polygon features supplied to the policy. The defaults are
         `geometry`, `surroundings`, `plan_surroundings` and `first_gain`.
         Plan features are always present. An empty tuple keeps only
-        those features. `attributes` adds the case's numeric attributes.
+        those features. `attributes` adds the numeric columns of the candidates file.
     num_env_runners : int or Literal["auto"]
         Number of remote sampling workers, from 0 to 4096, or `auto`
         to leave one processor for the main process. Zero samples in the
@@ -181,7 +184,7 @@ class CaseTrainingSettings(TrainingSettings):
 
     case_folder: Path
     run_folder: Path
-    budget: int = Field(gt=0)
+    budget: int | dict[str, int | float]
     distance: float = Field(gt=0, allow_inf_nan=False)
     probability: float = Field(default=0.01, gt=0, lt=1, allow_inf_nan=False)
     cutoff: float = Field(default=0.001, ge=0, lt=1, allow_inf_nan=False)
@@ -204,6 +207,27 @@ class CaseTrainingSettings(TrainingSettings):
     require_graphab: bool = False
     producer: str = "reference"
     producer_options: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("budget", mode="before")
+    @classmethod
+    def _positive_budget(cls, value):
+        accounts = dict(value) if isinstance(value, Mapping) else {"selections": value}
+        message = (
+            "budget must be a positive integer, or a mapping with a positive integer selections, "
+            "a positive finite money, or both"
+        )
+        if not accounts or accounts.keys() - {"selections", "money"}:
+            raise ValueError(message)
+        selections = accounts.get("selections", 1)
+        if isinstance(selections, bool) or not isinstance(selections, int) or selections <= 0:
+            raise ValueError(message)
+        money = accounts.get("money", 1)
+        try:
+            if isinstance(money, bool) or not isinstance(money, (int, float)) or money <= 0 or not math.isfinite(money):
+                raise ValueError(message)
+        except OverflowError:
+            raise ValueError(message) from None
+        return accounts if isinstance(value, Mapping) else selections
 
     @field_validator("producer", mode="before")
     @classmethod

@@ -4,6 +4,28 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.5.0
+
+6 December 2026.
+
+- **Restoration within a money budget.** A case folder may hold a
+  raster `<case>_cost.tif` with the cost of restoring each cell, on
+  the grid of the habitat raster. `budget`, in the settings file and
+  in `load_problem`, takes a mapping with `money`, `selections` or
+  both, beside a whole number of selections as before. With money,
+  the loader charges each candidate the sum of the costs of the cells
+  that its restoration turns into habitat, keeps it as the attribute
+  `restoration_cost`, and refuses a missing, negative or non-finite
+  cost in such a cell. The
+  policy sees the share left of each account and the cost of each
+  candidate as a share of the money ("Restore within a Money
+  Budget").
+- **The made-up case** of `write_synthetic_case` holds a cost raster
+  as well; its other files are as before for every size and seed.
+- **A raster environment** whose budget has no `selections` showed no
+  steps left in its observation; it shows the steps that the
+  available choices and an action limit leave.
+
 ## 0.4.0
 
 5 December 2026.

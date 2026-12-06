@@ -24,8 +24,9 @@ This command runs the whole example, which the following sections explain part b
 ```
 
 The temporary [case folder](../reference/glossary.md#case-folder) holds a habitat
-raster, a resistance raster and four [candidate](../reference/glossary.md#candidate)
-polygons. The seed gives you the same sites each time you run the example.
+raster, a resistance raster, a cost raster and four
+[candidate](../reference/glossary.md#candidate) polygons. The seed gives you
+the same sites each time you run the example.
 
 <figure markdown="span">
   ![Map of the made-up case: a grid of twelve by twelve cells shaded by resistance, two habitat cells far apart, and four numbered candidate polygons of one cell each.](../figures/case-map.svg){ width="720" }
@@ -34,8 +35,9 @@ polygons. The seed gives you the same sites each time you run the example.
 
 The example removes its temporary folder when it finishes. To inspect the files,
 use the command from [A First Training](first-training.md) in an empty working
-folder. It creates the same case in `my_case` with two rasters,
-`my_case_habitat.tif` and `my_case_resistance.tif`, and a candidate shapefile,
+folder. It creates the same case in `my_case` with three rasters
+(`my_case_habitat.tif`, `my_case_resistance.tif` and the cost raster
+`my_case_cost.tif`, which this lesson does not use) and a candidate shapefile,
 `my_case_candidates.shp`, with its companion files `my_case_candidates.shx`,
 `my_case_candidates.dbf` and `my_case_candidates.prj`.
 
