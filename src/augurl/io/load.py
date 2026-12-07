@@ -150,10 +150,7 @@ def _budget_limits(budget) -> dict[str, int | float]:
             raise ValueError("budget in selections must be a nonnegative integer")
         limits["selections"] = int(selections)
     if "money" in limits:
-        try:
-            limits["money"] = amount(limits["money"], "budget in money")
-        except OverflowError:
-            raise ValueError("budget in money must be finite and nonnegative") from None
+        limits["money"] = amount(limits["money"], "budget in money")
     return limits
 
 
@@ -163,7 +160,7 @@ def _landscape_with_cost(rasters, cell_size):
     return replace(landscape, layers={**landscape.layers, "cost": cost})
 
 
-def _units_with_cost(landscape, units, restore):
+def _units_with_cost(landscape, units, restore, money):
     habitat = landscape.layers["habitat"]
     cost = landscape.layers["cost"]
     unit_costs = []
@@ -177,6 +174,15 @@ def _units_with_cost(landscape, units, restore):
     if invalid_ids:
         raise ValueError(f"cost: missing, negative or non-finite costs in cells to restore for IDs {invalid_ids}")
     totals = np.array([math.fsum(costs) for costs in unit_costs], dtype=np.float64)
+    if money != 0:
+        # The restoration features divide each cost by the budget in money.
+        with np.errstate(over="ignore"):
+            shares = totals / float(money)
+        ids = [unit_id for unit_id, share in zip(units.ids, shares, strict=True) if not np.isfinite(share)]
+        if ids:
+            raise ValueError(
+                f"budget in money {money!r} is too small: the cost of IDs {ids} divided by it is not a finite number"
+            )
     return replace(units, attributes={**units.attributes, "restoration_cost": totals})
 
 
@@ -239,7 +245,8 @@ def load_problem(
         supplied, the reference scorer does not support the recipe,
         or a candidate would restore a cell outside the domain. A budget
         in money lacks its cost raster, or a cell to restore lacks a
-        finite nonnegative cost.
+        finite nonnegative cost. Or the budget in money is so small that the
+        cost of a candidate divided by it is not a finite number.
     """
     limits = _budget_limits(budget)
     layer_names = CONNECTIVITY_LAYERS
@@ -269,7 +276,7 @@ def load_problem(
             if np.isnan(resistance.flat[restore.restored_cells(units, unit_id)]).any():
                 raise ValueError(f"candidates: restoration for ID {unit_id} enters outside cells")
         if "money" in limits:
-            units = _units_with_cost(landscape, units, restore)
+            units = _units_with_cost(landscape, units, restore, limits["money"])
             landscape = replace(landscape, layers={name: landscape.layers[name] for name in CONNECTIVITY_LAYERS})
             costs: dict[str, str | int] = {"money": "restoration_cost"}
             if "selections" in limits:

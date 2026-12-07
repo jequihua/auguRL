@@ -118,6 +118,38 @@ class RestorationFeatures:
             if known is problem:
                 return prepared
         limits = problem.budget.limits
+        restore = self._validated_restore(problem, limits)
+        landscape, units = problem.landscape, problem.units
+        habitat = landscape.layers["habitat"].ravel()
+        resistance = landscape.layers["resistance"].ravel()
+        assert units.ids is not None
+        count = len(units.ids)
+        columns = [np.zeros((count, 2))]
+        if "geometry" in self.groups:
+            columns.append(self._geometry(restore, units, habitat, resistance))
+        distances, neighborhoods = self._neighborhoods(problem, resistance, habitat.size)
+        if "surroundings" in self.groups:
+            columns.append(np.column_stack([near @ habitat for near in neighborhoods]))
+        width = sum(column.shape[1] for column in columns)
+        plan_columns = slice(width, width)
+        if "plan_surroundings" in self.groups:
+            plan_columns = slice(width, width + 3)
+            columns.append(np.zeros((count, 3)))
+        evaluations = 0
+        if "first_gain" in self.groups:
+            gain, evaluations = self._first_gain_column(problem, count)
+            columns.append(gain)
+        if "attributes" in self.groups:
+            columns.extend(np.asarray(units.attributes[name], dtype=float)[:, None] for name in self.attributes)
+        if "money" in limits:
+            limit = limits["money"]
+            money = [restore.charges(units, unit_id)["money"] / limit if limit else 0 for unit_id in units.ids]
+            columns.append(np.asarray(money))
+        prepared = _PreparedRestoration(np.column_stack(columns), neighborhoods, plan_columns, distances, evaluations)
+        self._prepared.append((problem, prepared))
+        return prepared
+
+    def _validated_restore(self, problem, limits):
         if (
             len(problem.interventions) != 1
             or not isinstance(restore := next(iter(problem.interventions.values())), Restore)
@@ -134,79 +166,65 @@ class RestorationFeatures:
             raise ValueError(f"unknown unit attributes: {sorted(missing)}")
         if "first_gain" in self.groups and problem.initial_score.objective == 0:
             raise ValueError("first_gain requires a nonzero starting objective")
-        landscape, units = problem.landscape, problem.units
-        habitat = landscape.layers["habitat"].ravel()
-        resistance = landscape.layers["resistance"].ravel()
-        assert units.ids is not None
-        count = len(units.ids)
-        columns = [np.zeros((count, 2))]
-        if "geometry" in self.groups:
-            geometry = np.zeros((count, 3))
-            for row, unit_id in enumerate(units.ids):
-                cells, _ = units.footprint(unit_id)
-                changed = restore.restored_cells(units, unit_id)
-                changed = changed[~habitat[changed]]
-                finite = resistance[changed][np.isfinite(resistance[changed])]
-                geometry[row] = (len(changed), habitat[cells].mean(), finite.mean() if finite.size else 0)
-            columns.append(geometry)
-        distances, neighborhoods = (), ()
-        if self.groups & {"surroundings", "plan_surroundings"}:
-            recipe = getattr(problem.evaluator, "recipe", None)
-            if not isinstance(recipe, ConnectivityRecipe) or recipe.movement_neighbourhood != 8:
-                raise ValueError("surroundings need a connectivity recipe with eight-neighbor movement")
-            reach = Kernel(recipe.kernel_distance, recipe.kernel_probability).reach(recipe.min_probability)
-            maximum = min(recipe.kernel_distance, reach)
-            distances = tuple(maximum * fraction for fraction in (0.25, 0.5, 1.0))
-            distance_resistance = landscape.layers["resistance"]
-            if self.neighborhood_metric == "grid":
-                distance_resistance = np.where(np.isfinite(distance_resistance), 1.0, np.nan)
-            graph = grid_graph(distance_resistance)
-            indices, starts = [[], [], []], [[0], [0], [0]]
-            for unit_id in units.ids:
-                cells, _ = units.footprint(unit_id)
-                seeds = cells[np.isfinite(resistance[cells])]
-                distance = (
-                    dijkstra(graph, directed=False, indices=seeds, limit=maximum, min_only=True)
-                    if seeds.size
-                    else np.full(habitat.size, np.inf)
-                )
-                distance[cells] = np.inf  # Around the footprint, excluding itself.
-                for index, radius in enumerate(distances):
-                    near = np.flatnonzero(distance <= radius)
-                    indices[index].extend(near)
-                    starts[index].append(len(indices[index]))
-            neighborhoods = tuple(
-                csr_matrix((np.ones(len(index)), index, start), shape=(count, habitat.size))
-                for index, start in zip(indices, starts, strict=True)
+        return restore
+
+    @staticmethod
+    def _geometry(restore, units, habitat, resistance):
+        geometry = np.zeros((len(units.ids), 3))
+        for row, unit_id in enumerate(units.ids):
+            cells, _ = units.footprint(unit_id)
+            changed = restore.restored_cells(units, unit_id)
+            changed = changed[~habitat[changed]]
+            finite = resistance[changed][np.isfinite(resistance[changed])]
+            geometry[row] = (len(changed), habitat[cells].mean(), finite.mean() if finite.size else 0)
+        return geometry
+
+    def _neighborhoods(self, problem, resistance, cell_count):
+        if not self.groups & {"surroundings", "plan_surroundings"}:
+            return (), ()
+        units = problem.units
+        recipe = getattr(problem.evaluator, "recipe", None)
+        if not isinstance(recipe, ConnectivityRecipe) or recipe.movement_neighbourhood != 8:
+            raise ValueError("surroundings need a connectivity recipe with eight-neighbor movement")
+        reach = Kernel(recipe.kernel_distance, recipe.kernel_probability).reach(recipe.min_probability)
+        maximum = min(recipe.kernel_distance, reach)
+        distances = tuple(maximum * fraction for fraction in (0.25, 0.5, 1.0))
+        distance_resistance = problem.landscape.layers["resistance"]
+        if self.neighborhood_metric == "grid":
+            distance_resistance = np.where(np.isfinite(distance_resistance), 1.0, np.nan)
+        graph = grid_graph(distance_resistance)
+        indices, starts = [[], [], []], [[0], [0], [0]]
+        for unit_id in units.ids:
+            cells, _ = units.footprint(unit_id)
+            seeds = cells[np.isfinite(resistance[cells])]
+            distance = (
+                dijkstra(graph, directed=False, indices=seeds, limit=maximum, min_only=True)
+                if seeds.size
+                else np.full(cell_count, np.inf)
             )
-        if "surroundings" in self.groups:
-            columns.append(np.column_stack([near @ habitat for near in neighborhoods]))
-        width = sum(column.shape[1] for column in columns)
-        plan_columns = slice(width, width)
-        if "plan_surroundings" in self.groups:
-            plan_columns = slice(width, width + 3)
-            columns.append(np.zeros((count, 3)))
+            distance[cells] = np.inf  # Around the footprint, excluding itself.
+            for index, radius in enumerate(distances):
+                near = np.flatnonzero(distance <= radius)
+                indices[index].extend(near)
+                starts[index].append(len(indices[index]))
+        neighborhoods = tuple(
+            csr_matrix((np.ones(len(index)), index, start), shape=(len(units.ids), cell_count))
+            for index, start in zip(indices, starts, strict=True)
+        )
+        return distances, neighborhoods
+
+    def _first_gain_column(self, problem, count):
         evaluations = 0
-        if "first_gain" in self.groups:
-            initial = problem.initial_score
-            gain = np.zeros((count, 1))
-            if self._first_gains is not None:
-                gain[:, 0] = self._first_gains[1]
-            else:
-                for action in problem.available_actions(initial.plan):
-                    singleton = problem.score(initial.plan.add(action), previous=initial)
-                    evaluations += 1
-                    gain[units.index(action[1]), 0] = (singleton.objective - initial.objective) / initial.objective
-            columns.append(gain)
-        if "attributes" in self.groups:
-            columns.extend(np.asarray(units.attributes[name], dtype=float)[:, None] for name in self.attributes)
-        if "money" in limits:
-            limit = limits["money"]
-            money = [restore.charges(units, unit_id)["money"] / limit if limit else 0 for unit_id in units.ids]
-            columns.append(np.asarray(money))
-        prepared = _PreparedRestoration(np.column_stack(columns), neighborhoods, plan_columns, distances, evaluations)
-        self._prepared.append((problem, prepared))
-        return prepared
+        initial = problem.initial_score
+        gain = np.zeros((count, 1))
+        if self._first_gains is not None:
+            gain[:, 0] = self._first_gains[1]
+        else:
+            for action in problem.available_actions(initial.plan):
+                singleton = problem.score(initial.plan.add(action), previous=initial)
+                evaluations += 1
+                gain[problem.units.index(action[1]), 0] = (singleton.objective - initial.objective) / initial.objective
+        return gain, evaluations
 
     def __call__(self, problem: Problem, score: Score) -> tuple[np.ndarray, np.ndarray]:
         prepared = self.prepare(problem)

@@ -238,7 +238,7 @@ def test_run_persists_graphab_settings(completed, link_set, max_cost, threshold)
 
 
 @pytest.mark.parametrize("completed", [dict(graphab_jar="first.jar", java="first-java")], indirect=True)
-def test_continuation_can_change_tools_without_recording_them(completed, tmp_path):
+def test_continuation_can_change_tools_and_records_them_in_the_launch(completed, tmp_path):
     settings, _, algorithm = completed
     path = settings.run_folder / "settings.json"
     original = path.read_bytes()
@@ -248,9 +248,11 @@ def test_continuation_can_change_tools_without_recording_them(completed, tmp_pat
     summary = case_training.train_case(updated, continue_run=True)
     assert algorithm.train.call_count == 2
     assert path.read_bytes() == original
-    launch = summary["launches"][1]["settings"]
-    assert "graphab_jar" not in launch
-    assert "java" not in launch
+    first, second = summary["launches"]
+    assert first["settings"]["graphab_jar"] == str(Path("first.jar").resolve())
+    assert first["settings"]["java"] == "first-java"
+    assert second["settings"]["graphab_jar"] == str(tmp_path / "second.jar")
+    assert second["settings"]["java"] == "second-java"
 
 
 @pytest.mark.parametrize("completed", [{"gamma": 0.9}], indirect=True)

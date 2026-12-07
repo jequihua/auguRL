@@ -55,7 +55,7 @@ Each entry in `launches` describes one start of training.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `launch`, `augurl_version` | Integer, string | Launch number starting at `1`, and version of auguRL at that launch. |
-| `settings` | Object | [Launch settings](settings.md) for `iterations`, `hours`, `num_env_runners`, `sample_timeout_s`, `log_level` and, when set, `best_policy_every`. With `auto`, `num_env_runners` holds the resulting worker count. |
+| `settings` | Object | [Launch settings](settings.md) for `iterations`, `hours`, `num_env_runners`, `sample_timeout_s`, `log_level` and, when set, `best_policy_every`; also `graphab_jar` and `java` when set. With `auto`, `num_env_runners` holds the resulting worker count. A launch recorded before version 0.5.1 holds neither `graphab_jar` nor `java`. |
 | `processors` | Integer | Number of processors available to the process at this launch. Absent in a launch recorded before the key existed. |
 | `submitted_yaml` | String | Name of the archived input when the trainer received a YAML file. |
 | `limit_hours`, `elapsed_hours` | Number, each | Time allowed for this launch and time recorded so far, both in hours. |

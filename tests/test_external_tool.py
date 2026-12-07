@@ -1,11 +1,13 @@
 """One small external-program class scores a problem and reports useful failures."""
 
 import sys
+import tempfile
+from contextlib import closing
 
 import pytest
 
 from augurl.core import Budget, Plan, Units
-from augurl.evaluate.external import ExternalToolError, ExternalToolEvaluator
+from augurl.evaluate.external import ExternalToolError, ExternalToolEvaluator, tool
 from augurl.families.connectivity.landscape import Restore, cell_capacity, connectivity_landscape
 from augurl.objective import Objective, Term
 from augurl.problem import Problem
@@ -93,3 +95,52 @@ def test_failures_include_command_and_output_and_remove_folder(tmp_path, script,
     assert message in str(caught.value)
     assert len(evaluator.folders) == 1
     assert not evaluator.folders[0].exists()
+
+
+def test_work_folder_removal_is_retried_after_permission_errors(tmp_path, monkeypatch):
+    evaluator = DummyEvaluator(work_dir=tmp_path)
+    with closing(problem(evaluator)) as instance:
+        original_cleanup = tempfile.TemporaryDirectory.cleanup
+        attempts = 0
+        sleeps = []
+
+        def cleanup(temporary):
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 2:
+                raise PermissionError
+            original_cleanup(temporary)
+
+        monkeypatch.setattr(tool, "sleep", sleeps.append)
+        monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", cleanup)
+        indicators = evaluator.evaluate(instance.render(Plan()))
+        assert indicators.values == {"habitat_area": 8.0}
+        assert not evaluator.folders[-1].exists()
+        assert attempts == 3
+        assert sleeps == [0.1, 0.1]
+
+
+def test_work_folder_removal_raises_permission_error_after_the_deadline(tmp_path, monkeypatch):
+    evaluator = DummyEvaluator(work_dir=tmp_path)
+    with closing(problem(evaluator)) as instance:
+        original_cleanup = tempfile.TemporaryDirectory.cleanup
+        attempts = []
+        sleeps = []
+
+        def cleanup(temporary):
+            error = PermissionError()
+            attempts.append((temporary, error))
+            raise error
+
+        monkeypatch.setattr(tool, "sleep", sleeps.append)
+        monkeypatch.setattr(tool, "monotonic", iter([0.0, 1.0, 6.0]).__next__)
+        monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", cleanup)
+        try:
+            with pytest.raises(PermissionError) as caught:
+                evaluator.evaluate(instance.render(Plan()))
+            assert len(attempts) == 2
+            assert caught.value is attempts[-1][1]
+            assert sleeps == [0.1]
+        finally:
+            if attempts:
+                original_cleanup(attempts[-1][0])

@@ -4,7 +4,7 @@
 
 [project]
 name = "augurl"
-version = "0.5.0"   # the one version number; CHANGELOG.md says what each version changed, CITATION.cff repeats it
+version = "0.5.1"   # the one version number; CHANGELOG.md says what each version changed, CITATION.cff repeats it
 description = "Spatial conservation planning with pluggable evaluators and reinforcement learning."
 readme = "README.md"
 license = { text = "Apache-2.0" }   # the text is in LICENSE, the copyright line in NOTICE
@@ -41,6 +41,7 @@ dev = [
     "ruff",              # lint and format
     "pyright[nodejs]",   # type checker; the extra brings Node.js as a wheel
     "pytest-cov",        # line and branch coverage, with coverage.py
+    "pytest-xdist",      # runs the suite in several processes (-n)
     "hypothesis",        # property-based tests
     # The documentation site (zensical.toml). Zensical is young, so it is held to the 0.1 series.
     "zensical>=0.1.3,<0.2",   # builds the site from docs/manual

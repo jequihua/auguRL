@@ -6,7 +6,7 @@ import tempfile
 from abc import ABC, abstractmethod
 from collections import deque
 from pathlib import Path
-from time import perf_counter
+from time import monotonic, perf_counter, sleep
 
 from ..base import Indicators, validate_indicators
 
@@ -121,6 +121,9 @@ class ExternalToolEvaluator(ABC):
     def evaluate(self, state) -> Indicators:
         """Run the program on one state and check its signals.
 
+        On Windows, a stopped program can hold the work folder for a moment;
+        its removal is retried for up to five seconds.
+
         Parameters
         ----------
         state : RenderedState
@@ -140,8 +143,9 @@ class ExternalToolEvaluator(ABC):
             the program's results.
         """
         started = perf_counter()
-        with tempfile.TemporaryDirectory(prefix="augurl_tool_", dir=self.work_dir) as temporary:
-            folder = Path(temporary)
+        temporary = tempfile.TemporaryDirectory(prefix="augurl_tool_", dir=self.work_dir)
+        try:
+            folder = Path(temporary.name)
             self.write_inputs(state, folder)
             command = tuple(map(str, self.command(folder)))
             with (folder / "output.log").open("w+", encoding="utf-8", errors="replace") as output:
@@ -163,6 +167,8 @@ class ExternalToolEvaluator(ABC):
                     output.seek(0)
                     tail = "".join(deque(output, maxlen=12)).rstrip()
                     raise ExternalToolError(command, tail, str(error)) from error
+        finally:
+            _clean_up(temporary)
 
     def close(self) -> None:
         """Finish using the scorer after its measurements.
@@ -173,3 +179,15 @@ class ExternalToolEvaluator(ABC):
             Each measurement cleans up its own files.
         """
         return None
+
+
+def _clean_up(temporary, wait=5.0):
+    deadline = monotonic() + wait
+    while True:
+        try:
+            temporary.cleanup()
+            return
+        except PermissionError:
+            if monotonic() >= deadline:
+                raise
+            sleep(0.1)

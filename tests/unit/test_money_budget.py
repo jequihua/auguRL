@@ -59,6 +59,23 @@ def test_money_budget_charges_each_unit_and_updates_the_balance(money_problem):
 
 
 @pytest.mark.parametrize(
+    ("budget", "ids"),
+    [({"money": 1e-306}, [0, 2, 3]), ({"money": 3e-306}, [0]), ({"money": 1e-306, "selections": 2}, [0, 2, 3])],
+)
+def test_money_budget_too_small_for_costs_names_the_candidates(case, budget, ids):
+    with pytest.raises(ValueError) as error:
+        load_problem(case, budget, RECIPE)
+    assert str(error.value) == (
+        f"budget in money {budget['money']!r} is too small: the cost of IDs {ids} divided by it is not a finite number"
+    )
+
+
+def test_small_money_budget_with_finite_shares_loads(case):
+    with closing(load_problem(case, {"money": 1e-305}, RECIPE)) as problem:
+        np.testing.assert_array_equal(problem.units.attributes["restoration_cost"], [900, 100, 250, 250])
+
+
+@pytest.mark.parametrize(
     ("solver", "args", "expected_ids"),
     [(greedy_gain_per_cost, ("money",), [1, 2, 3]), (enumerate_plans, (), [1, 2, 3]), (greedy, (), [0, 3])],
 )

@@ -4,6 +4,31 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.5.1
+
+7 December 2026.
+
+- **Validated settings refuse changes.** The mappings `budget`,
+  `algorithm_options` and `producer_options` of validated settings,
+  and the mappings and lists inside them, raise `TypeError` when they
+  are changed; build new settings instead. They are private
+  subclasses of `dict` and `list`; to write them with PyYAML, dump
+  the settings first.
+- **Clearer refusals of a budget.** A limit or a cost that is an
+  integer too large for a float raises `ValueError` in place of
+  `OverflowError`. A budget in money so small that the cost of a
+  candidate divided by it is not a finite number is refused when the
+  case is loaded.
+- **Settings read from JSON.** `model_validate_json` of
+  `CaseTrainingSettings` and `RunSettings` accepts the JSON that
+  `model_dump_json` writes; it refused the folders before.
+- **The tools of each launch.** Each launch record of a run folder
+  names `graphab_jar` and `java` where the launch's settings set
+  them, so that a continuation with other tools is recorded.
+- **The work folder of an external scorer** is removed once a
+  stopped program lets it go, within five seconds; the removal
+  failed before, as seen on Windows.
+
 ## 0.5.0
 
 6 December 2026.

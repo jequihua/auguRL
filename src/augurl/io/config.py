@@ -4,10 +4,19 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, NoReturn
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
 
@@ -70,6 +79,41 @@ def validate_sample_timeout(value: object) -> int | float:
     return value
 
 
+def _refuse(*args: object, **kwargs: object) -> NoReturn:
+    raise TypeError("validated settings cannot be changed; build new settings instead")
+
+
+class _ReadOnlyDict(dict):
+    __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = update = _refuse
+
+    def __reduce__(self):
+        return type(self), (dict(self),)
+
+
+class _ReadOnlyList(list):
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = append = clear = extend = insert = _refuse
+    pop = remove = reverse = sort = _refuse
+
+    def __reduce__(self):
+        return type(self), (list(self),)
+
+
+def _read_only(value: Any) -> Any:
+    if isinstance(value, dict):
+        return _ReadOnlyDict((key, _read_only(item)) for key, item in value.items())
+    if isinstance(value, list):
+        return _ReadOnlyList(_read_only(item) for item in value)
+    return value
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _plain(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return value
+
+
 class SettingsLoader(yaml.SafeLoader):
     """Read settings with exponent notation for numbers."""
 
@@ -115,6 +159,7 @@ class TrainingSettings(_ConfigModel):
         RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`. The default is `"ppo"`.
     algorithm_options : dict
         Training options of the chosen algorithm in RLlib, passed on as written. The default is an empty mapping.
+        After validation it cannot be changed, nor any mapping or list inside it.
     hidden : int
         Width of the model's hidden layers.
     max_drop_fraction : float
@@ -139,7 +184,7 @@ class TrainingSettings(_ConfigModel):
     num_epochs: int = Field(default=6, gt=0)
     minibatch_size: int = Field(default=500, gt=0)
     algorithm: Literal["ppo", "impala"] = "ppo"
-    algorithm_options: dict[str, JsonValue] = Field(default_factory=dict)
+    algorithm_options: dict[str, JsonValue] = Field(default_factory=dict, validate_default=True)
     hidden: int = Field(default=32, gt=0)
     max_drop_fraction: float = Field(default=0.05, ge=0, lt=1, allow_inf_nan=False)
     scoring: Literal["every_step", "end_only"] = DEFAULT_SCORING
@@ -160,7 +205,7 @@ class TrainingSettings(_ConfigModel):
                 pending.extend(value)
             elif isinstance(value, float) and not math.isfinite(value):
                 raise ValueError("algorithm_options requires finite numbers")
-        return options
+        return _read_only(options)
 
     @model_validator(mode="after")
     def _check_batch_sizes(self):
@@ -199,6 +244,7 @@ class RunSettings(TrainingSettings):
         RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`. The default is `"ppo"`.
     algorithm_options : dict
         Training options of the chosen algorithm in RLlib, passed on as written. The default is an empty mapping.
+        After validation it cannot be changed, nor any mapping or list inside it.
     hidden : int
         Width of the model's hidden layers.
     max_drop_fraction : float
@@ -237,10 +283,12 @@ class RunSettings(TrainingSettings):
 
     @field_validator("run_folder", mode="before")
     @classmethod
-    def _resolve_folder(cls, value):
+    def _resolve_folder(cls, value, info: ValidationInfo):
         if not isinstance(value, (str, Path)) or (isinstance(value, str) and not value.strip()):
             raise ValueError("run_folder must be a nonempty path")
-        return Path(value).resolve()
+        resolved = Path(value).resolve()
+        # JSON validation accepts a path only as a string.
+        return str(resolved) if info.mode == "json" else resolved
 
 
 class BaselineMethod(_ConfigModel):

@@ -3,7 +3,6 @@
 import math
 import shutil
 from collections.abc import Collection, Mapping
-from copy import deepcopy
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
@@ -25,7 +24,7 @@ from augurl.evaluate import EVALUATORS, Evaluator
 from augurl.families.connectivity.features import RestorationFeatures
 from augurl.families.connectivity.graphab import graphab_paths
 from augurl.families.connectivity.recipe import ConnectivityRecipe, study_recipe, training_recipe
-from augurl.io.config import SettingsLoader, TrainingSettings, validate_sample_timeout
+from augurl.io.config import SettingsLoader, TrainingSettings, _plain, _read_only, validate_sample_timeout
 
 _BUILTIN_PRODUCERS = ("reference", "graphab")
 _PositiveCost = Annotated[float, Field(gt=0, allow_inf_nan=False)]
@@ -88,6 +87,7 @@ class CaseTrainingSettings(TrainingSettings):
         Positive limit on the number of candidate polygons selected, or a
         mapping with a positive integer `selections`, a positive finite
         `money` in the currency of the cost raster, or both.
+        After validation, a mapping given here cannot be changed.
     distance : float
         Positive dispersal distance in cost units.
     iterations : int
@@ -140,6 +140,7 @@ class CaseTrainingSettings(TrainingSettings):
         RLlib's algorithm that trains the policy, `"ppo"` or `"impala"`. The default is `"ppo"`.
     algorithm_options : dict
         Training options of the chosen algorithm in RLlib, passed on as written. The default is an empty mapping.
+        After validation it cannot be changed, nor any mapping or list inside it.
     num_epochs : int
         Passes over each training batch, six by default.
     lr : float
@@ -178,6 +179,7 @@ class CaseTrainingSettings(TrainingSettings):
     producer_options : dict
         Constructor keyword arguments for an external scorer. Values
         must be finite JSON data. Built-in scorers take an empty mapping.
+        After validation it cannot be changed, nor any mapping or list inside it.
     """
 
     model_config = ConfigDict(allow_inf_nan=False)
@@ -206,7 +208,7 @@ class CaseTrainingSettings(TrainingSettings):
     java: str | None = Field(default=None, min_length=1)
     require_graphab: bool = False
     producer: str = "reference"
-    producer_options: dict[str, JsonValue] = Field(default_factory=dict)
+    producer_options: dict[str, JsonValue] = Field(default_factory=dict, validate_default=True)
 
     @field_validator("budget", mode="before")
     @classmethod
@@ -229,6 +231,11 @@ class CaseTrainingSettings(TrainingSettings):
             raise ValueError(message) from None
         return accounts if isinstance(value, Mapping) else selections
 
+    @field_validator("budget")
+    @classmethod
+    def _read_only_budget(cls, value):
+        return _read_only(value)
+
     @field_validator("producer", mode="before")
     @classmethod
     def _producer_name(cls, value):
@@ -245,7 +252,7 @@ class CaseTrainingSettings(TrainingSettings):
     @classmethod
     def _json_options(cls, value, validate):
         try:
-            return validate(_plain_json_objects(value))
+            return _read_only(validate(_plain_json_objects(value)))
         except (RecursionError, ValidationError):
             raise TypeError("producer_options must be a mapping with string keys and finite JSON values") from None
 
@@ -260,7 +267,9 @@ class CaseTrainingSettings(TrainingSettings):
             if not value.is_absolute() and value.anchor:
                 raise ValueError("expected a fully absolute path or a path relative to its folder")
             base = info.context if info.context is not None else Path.cwd()
-            return (base / value).resolve()
+            resolved = (base / value).resolve()
+            # JSON validation accepts a path only as a string.
+            return str(resolved) if info.mode == "json" else resolved
         return value
 
     @field_validator("java")
@@ -409,7 +418,7 @@ def build_case_producer(settings: CaseTrainingSettings) -> Evaluator:
         raise TypeError(f"producer must be reference, graphab, or package.module:Name. {name!r} must name a class")
     try:
         # A constructor may modify or retain nested option values.
-        return cls(**deepcopy(settings.producer_options))
+        return cls(**_plain(settings.producer_options))
     except Exception as error:
         reason = " ".join(str(error).splitlines())
         raise TypeError(f"producer_options for {name!r} were refused: {reason}") from None

@@ -9,8 +9,11 @@ from types import MappingProxyType
 
 def amount(value, description: str) -> int | float:
     """Validate an account amount and preserve integer count arithmetic."""
-    if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value) or value < 0:
-        raise ValueError(f"{description} must be finite and nonnegative")
+    try:
+        if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{description} must be finite and nonnegative")
+    except OverflowError:
+        raise ValueError(f"{description} must be finite and nonnegative") from None
     return int(value) if isinstance(value, Integral) else float(value)
 
 

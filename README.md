@@ -15,7 +15,7 @@ You need Git and uv on Linux or Windows. If uv cannot find Python 3.11,
 it downloads it. The package has run on
 Ubuntu 26.04 and Windows 11. It also allows Python 3.12, which has not been
 tried. Training runs on the CPU. To score plans with Graphab, you also need
-Java 17 and the Graphab 2.8.8 JAR. The [Graphab guide](docs/manual/guides/graphab.md)
+Java 17 and the Graphab 2.8.8 JAR. The [Graphab guide](https://jequihua.github.io/auguRL/guides/graphab/)
 explains how to supply them.
 
 Run these commands in a Linux shell. On Windows, replace the `source` line

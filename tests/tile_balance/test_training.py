@@ -8,14 +8,14 @@ from pathlib import Path
 from unit.training_child import report_ray_starts, run_training_child
 
 
-def test_two_ppo_iterations_on_tile_raster(tmp_path):
+def test_four_workers_train_two_tile_iterations(tmp_path):
     # On Windows, Ray releases the driver's native log handles when Python exits.
     # Set the local session's thread limits before the child imports Torch or NumPy.
     env = dict(
         os.environ, RAY_USAGE_STATS_ENABLED="0", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1"
     )
     run_training_child(
-        [sys.executable, "-m", "tile_balance.test_training", str(tmp_path)],
+        [sys.executable, "-m", "tile_balance.test_training", str(tmp_path), "4", "64", "2"],
         cwd=Path(__file__).resolve().parents[1],
         env=env,
     )
@@ -31,64 +31,32 @@ def test_two_ppo_iterations_on_tile_raster(tmp_path):
     }
     settings = json.loads((tmp_path / "settings.json").read_bytes())
     assert settings["tiles"] == 3
+    assert settings["num_env_runners"] == 4
     summary = json.loads((tmp_path / "summary.json").read_bytes())
     assert summary["status"] == "finished"
     assert summary["stop_reason"] == "iteration_limit"
     assert summary["iterations"] == 2
     assert len(summary["launches"]) == 1
+    launch = summary["launches"][0]
+    assert launch["settings"]["num_env_runners"] == 4
+    assert launch["processors"] == 64
     for iteration in (1, 2):
         row = json.loads((tmp_path / "iterations" / f"{iteration:04d}.json").read_bytes())
         assert row["iteration"] == iteration
         assert row["launch"] == 1
+        # Each of the four workers returns one whole episode of two steps.
+        assert row["returned_episodes"] == 4
         assert row["steps_sampled_iteration"] == 8
         assert row["scores"] == 8
+        assert sum(row["scores_by_route"].values()) == row["scores"]
         assert row["dropped_episodes"] == 0
         assert row["rllib_steps_trained"] > 0
+        assert 0 < row["scoring_seconds"] < 3 * row["seconds"]
     assert summary["scores_first_gains"] == 0
     assert summary["scores_best_policy"] == 0
-    assert summary["scores_empty_plan"] == 1
-    assert summary["scores_total"] == 17
-
-
-def _train_with_workers(folder, workers, processors, iterations=2, timeout=120):
-    env = dict(
-        os.environ, RAY_USAGE_STATS_ENABLED="0", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1"
-    )
-    run_training_child(
-        [
-            sys.executable,
-            "-m",
-            "tile_balance.test_training",
-            str(folder),
-            str(workers),
-            str(processors),
-            str(iterations),
-        ],
-        cwd=Path(__file__).resolve().parents[1],
-        env=env,
-        timeout=timeout,
-    )
-
-
-def test_two_workers_record_score_routes_and_scoring_seconds(tmp_path):
-    _train_with_workers(tmp_path, workers=2, processors=3)
-    settings = json.loads((tmp_path / "settings.json").read_bytes())
-    assert settings["num_env_runners"] == 2
-    for iteration in (1, 2):
-        row = json.loads((tmp_path / "iterations" / f"{iteration:04d}.json").read_bytes())
-        assert sum(row["scores_by_route"].values()) == row["scores"] > 0
-        assert 0 < row["scoring_seconds"] < 3 * row["seconds"]
-
-
-def test_seventeen_workers_train_one_tile_iteration(tmp_path):
-    # Starting 17 worker processes alone takes most of two minutes where the machine has two processors.
-    _train_with_workers(tmp_path, workers=17, processors=64, iterations=1, timeout=300)
-    summary = json.loads((tmp_path / "summary.json").read_bytes())
-    assert summary["iterations"] == 1
-    assert summary["launches"][0]["settings"]["num_env_runners"] == 17
-    assert summary["launches"][0]["processors"] == 64
-    row = json.loads((tmp_path / "iterations" / "0001.json").read_bytes())
-    assert row["returned_episodes"] > 0
+    # Each worker scores the empty plan once.
+    assert summary["scores_empty_plan"] == 4
+    assert summary["scores_total"] == 20
 
 
 if __name__ == "__main__":

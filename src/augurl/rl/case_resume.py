@@ -90,7 +90,7 @@ def start_launch(settings, summary, submitted):
     launch = {
         "launch": number,
         "augurl_version": __version__,
-        "settings": settings.model_dump(include=_LAUNCH_SETTINGS, exclude_none=True),
+        "settings": settings.model_dump(mode="json", include=_LAUNCH_SETTINGS | _MACHINE_SETTINGS, exclude_none=True),
         "processors": config.available_processors(),
         "limit_hours": settings.hours,
         "elapsed_hours": 0.0,
