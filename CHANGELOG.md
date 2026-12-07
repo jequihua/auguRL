@@ -4,6 +4,21 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.5.2
+
+7 December 2026.
+
+- **Costs too large to add up.** When the costs of the cells that a
+  candidate restores add up to more than a float can hold,
+  `load_problem` raises `ValueError` and names the candidates, in
+  place of `OverflowError`.
+- **A money budget too small for the costs, in code.** The
+  restoration features refuse a problem built in code whose budget
+  in money is so small that a charge divided by it is not a finite
+  number, before any candidate is scored, with the message that
+  `load_problem` gives for a case. Before, the features held an
+  infinite share and the environment refused the observation.
+
 ## 0.5.1
 
 7 December 2026.

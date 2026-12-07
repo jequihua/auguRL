@@ -9,7 +9,7 @@ authors:
   - family-names: Equihua
     given-names: Julián
     orcid: "https://orcid.org/0009-0006-0072-166X"
-version: 0.5.1
+version: 0.5.2
 date-released: "2026-12-07"
 license: Apache-2.0
 repository-code: "https://github.com/jequihua/auguRL"

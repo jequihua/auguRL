@@ -3,6 +3,7 @@ from contextlib import closing
 import numpy as np
 import pytest
 import rasterio
+import shapefile
 from rasterio import Affine
 
 from augurl.core import Plan
@@ -73,6 +74,35 @@ def test_money_budget_too_small_for_costs_names_the_candidates(case, budget, ids
 def test_small_money_budget_with_finite_shares_loads(case):
     with closing(load_problem(case, {"money": 1e-305}, RECIPE)) as problem:
         np.testing.assert_array_equal(problem.units.attributes["restoration_cost"], [900, 100, 250, 250])
+
+
+def _write_candidate_and_cost(case, corners, cost):
+    path = case / "case_candidates.shp"
+    ring = [*corners, corners[0]]
+    with shapefile.Writer(str(path), shapeType=shapefile.POLYGON) as writer:
+        writer.field("id", "N", decimal=0)
+        writer.poly([ring])
+        writer.record(7)
+    path = case / "case_cost.tif"
+    with rasterio.open(path) as source:
+        profile = source.profile
+        costs = np.full(source.shape, cost, dtype=np.float64)
+    profile.update(dtype=costs.dtype)
+    with rasterio.open(path, "w", **profile) as target:
+        target.write(costs, 1)
+
+
+def test_cost_sum_too_large_for_a_float_names_the_candidate(case):
+    _write_candidate_and_cost(case, [(0, 12), (12, 12), (12, 0), (0, 0)], 1e308)
+    with pytest.raises(ValueError) as error:
+        load_problem(case, {"money": 1200}, RECIPE)
+    assert str(error.value) == "cost: the sum of costs in cells to restore is too large for a float for IDs [7]"
+
+
+def test_large_finite_cost_sum_loads(case):
+    _write_candidate_and_cost(case, [(0, 12), (2, 12), (2, 11), (0, 11)], 8.9e307)
+    with closing(load_problem(case, {"money": 1200}, RECIPE)) as problem:
+        np.testing.assert_array_equal(problem.units.attributes["restoration_cost"], [2 * 8.9e307])
 
 
 @pytest.mark.parametrize(

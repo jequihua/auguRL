@@ -102,7 +102,8 @@ class RestorationFeatures:
             account, one selection per choice, money, or both.
             The surroundings groups require a connectivity recipe
             with eight-neighbour movement. The first-gain group requires a
-            nonzero starting objective.
+            nonzero starting objective. Each charge in money divided by
+            the budget in money must be a finite number.
 
         Returns
         -------
@@ -120,6 +121,7 @@ class RestorationFeatures:
         limits = problem.budget.limits
         restore = self._validated_restore(problem, limits)
         landscape, units = problem.landscape, problem.units
+        money = self._money_column(restore, units, limits["money"]) if "money" in limits else None
         habitat = landscape.layers["habitat"].ravel()
         resistance = landscape.layers["resistance"].ravel()
         assert units.ids is not None
@@ -141,10 +143,8 @@ class RestorationFeatures:
             columns.append(gain)
         if "attributes" in self.groups:
             columns.extend(np.asarray(units.attributes[name], dtype=float)[:, None] for name in self.attributes)
-        if "money" in limits:
-            limit = limits["money"]
-            money = [restore.charges(units, unit_id)["money"] / limit if limit else 0 for unit_id in units.ids]
-            columns.append(np.asarray(money))
+        if money is not None:
+            columns.append(money)
         prepared = _PreparedRestoration(np.column_stack(columns), neighborhoods, plan_columns, distances, evaluations)
         self._prepared.append((problem, prepared))
         return prepared
@@ -167,6 +167,16 @@ class RestorationFeatures:
         if "first_gain" in self.groups and problem.initial_score.objective == 0:
             raise ValueError("first_gain requires a nonzero starting objective")
         return restore
+
+    @staticmethod
+    def _money_column(restore, units, limit):
+        money = np.array([restore.charges(units, unit_id)["money"] / limit if limit else 0 for unit_id in units.ids])
+        ids = [unit_id for unit_id, share in zip(units.ids, money, strict=True) if not np.isfinite(share)]
+        if ids:
+            raise ValueError(
+                f"budget in money {limit!r} is too small: the cost of IDs {ids} divided by it is not a finite number"
+            )
+        return money
 
     @staticmethod
     def _geometry(restore, units, habitat, resistance):

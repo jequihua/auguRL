@@ -111,9 +111,9 @@ def test_selection_only_plan_features_keep_two_columns(case):
         np.testing.assert_array_equal(glob, [1.0, 0.0])
 
 
-def _raster_problem(limits, costs):
+def _raster_problem(limits, costs, attributes=None):
     landscape = connectivity_landscape([[1, 0, 0]], [[1, 1, 1]], 1)
-    units = Units(landscape.shape)
+    units = Units(landscape.shape, attributes=attributes or {})
     return Problem(
         landscape, units, {"restore": Restore(units.ids, 1, costs=costs)}, Budget(limits), ReferenceEvaluator(RECIPE)
     )
@@ -130,6 +130,34 @@ def test_restore_features_refuse_incompatible_charges(limits, costs):
         assert str(error.value) == (
             "restoration features need one restore that charges the budget's accounts: "
             "one selection a choice, money, or both"
+        )
+
+
+@pytest.mark.parametrize(
+    ("costs", "attributes", "ids"),
+    [
+        ({"money": 900}, None, [0, 1, 2]),
+        ({"money": "price"}, {"price": np.array([0.0, 1.0, 900.0])}, [2]),
+    ],
+)
+def test_money_features_name_units_with_nonfinite_shares(costs, attributes, ids):
+    with closing(_raster_problem({"money": 1e-306}, costs, attributes)) as problem:
+        with pytest.raises(ValueError) as error:
+            RestorationFeatures(groups=("plan",)).prepare(problem)
+        assert str(error.value) == (
+            f"budget in money 1e-306 is too small: the cost of IDs {ids} divided by it is not a finite number"
+        )
+
+
+def test_money_features_refuse_before_scoring_a_free_candidate(monkeypatch):
+    attributes = {"price": np.array([0.0, 0.0, 900.0])}
+    with closing(_raster_problem({"money": 1e-306}, {"money": "price"}, attributes)) as problem:
+        assert problem.initial_score.objective > 0
+        monkeypatch.setattr(Problem, "score", lambda *args, **kwargs: pytest.fail("a candidate was scored"))
+        with pytest.raises(ValueError) as error:
+            RestorationFeatures(groups=("plan", "first_gain")).prepare(problem)
+        assert str(error.value) == (
+            "budget in money 1e-306 is too small: the cost of IDs [2] divided by it is not a finite number"
         )
 
 

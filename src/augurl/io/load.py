@@ -173,7 +173,16 @@ def _units_with_cost(landscape, units, restore, money):
         unit_costs.append(costs)
     if invalid_ids:
         raise ValueError(f"cost: missing, negative or non-finite costs in cells to restore for IDs {invalid_ids}")
-    totals = np.array([math.fsum(costs) for costs in unit_costs], dtype=np.float64)
+    totals = []
+    overflow_ids = []
+    for unit_id, costs in zip(units.ids, unit_costs, strict=True):
+        try:
+            totals.append(math.fsum(costs))
+        except OverflowError:
+            overflow_ids.append(unit_id)
+    if overflow_ids:
+        raise ValueError(f"cost: the sum of costs in cells to restore is too large for a float for IDs {overflow_ids}")
+    totals = np.array(totals, dtype=np.float64)
     if money != 0:
         # The restoration features divide each cost by the budget in money.
         with np.errstate(over="ignore"):
@@ -245,8 +254,10 @@ def load_problem(
         supplied, the reference scorer does not support the recipe,
         or a candidate would restore a cell outside the domain. A budget
         in money lacks its cost raster, or a cell to restore lacks a
-        finite nonnegative cost. Or the budget in money is so small that the
-        cost of a candidate divided by it is not a finite number.
+        finite nonnegative cost. Or the costs of the cells that a candidate
+        restores add up to more than a float can hold. Or the budget in money
+        is so small that the cost of a candidate divided by it is not a finite
+        number.
     """
     limits = _budget_limits(budget)
     layer_names = CONNECTIVITY_LAYERS
