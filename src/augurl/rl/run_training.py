@@ -223,6 +223,12 @@ def run_iterations(algo, settings, started, summary, policy_scorer=None, watchdo
             row["limit_seconds"] = iteration_limit
             paths = save_checkpoints(algo, folder, launch["launch"], iteration)
             row["checkpoint"] = paths["checkpoint"]
+            lost = row["undelivered_episodes_iteration"]
+            if lost > 0 and settings.algorithm == "ppo":
+                total = row["returned_episodes"] + row["dropped_episodes_iteration"] + lost
+                _LOG.warning(
+                    "iteration %d: replies with %d of %d finished episodes did not arrive", iteration, lost, total
+                )
             record = f"iterations/{iteration:04d}.json"
             committed = summary.copy()
             committed.update(paths, iterations=iteration, in_progress_iteration=None, last_record=record)

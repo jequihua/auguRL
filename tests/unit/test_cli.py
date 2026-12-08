@@ -52,7 +52,7 @@ def test_train_cli_judges_effective_run_and_preserves_submitted_yaml(tmp_path, m
 
     def train(settings, submitted, *, continue_run):
         operations.append(("train", settings.case_folder, settings.run_folder, submitted, continue_run))
-        return {}
+        return {"iterations": 1}
 
     def judge(run_folder, checkpoint, **options):
         operations.append(("judge", run_folder, checkpoint, options["draws"], options["random_plans"]))

@@ -16,7 +16,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `iterations/` | Folder | One numbered record, `iterations/….json`, per finished iteration. |
 | `checkpoints/` | Folder | Saved policies in `iteration_…/` folders. A retry can use `iteration_…_launch_…/`. |
 | `s/` | Folder | Training state for continuation, in `s/…-…/` for each launch and iteration number. |
-| `ray/` | Folder | Ray's training output under the launch number. After a stopped launch, `ray/…/ray-logs/` holds a copy of Ray's logs. |
+| `ray/` | Folder | Ray's training output under the launch number. After an error, a time limit or the deadline stops a launch in Ray, the trainer tries to copy Ray's logs into `ray/…/ray-logs/`, and the launch names the copy under `ray_logs` when it has made one. |
 | `summary.json` | JSON object | Training progress, score counts and launch history. |
 | `results.json`, `results-….txt` | JSON object, text file | Latest judgment and its printed table. Earlier tables keep their names. |
 | `plan-….shp` | Shapefile geometry | Original polygons of the judged policy's preferred plan, in choice order. |
@@ -46,7 +46,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `wall_seconds` | Number | Elapsed seconds for the last launch whose end the trainer recorded. |
 | `best` | Object | Highest preferred-plan `objective` (number) among periodic checks, with its `iteration` (integer) and `checkpoint` path (string). The earliest such iteration wins a tie. |
 | `ray_runtime_directory` | String | Path to the Ray logs retained after a failure or a stop by a time limit or the deadline. A continuation keeps this path in the record of that launch. |
-| `failure_statistics` | Object | When the run exceeds its failure limit, `completed` counts all finished episodes, `dropped` counts failures (both integers), and `drop_share` is the fraction that failed (number). |
+| `failure_statistics` | Object | When the run exceeds its failure limit, `completed` counts all finished episodes, `dropped` counts failures (both integers), and `drop_share` is the fraction that failed (number). `undelivered` (integer) counts the episodes of the last round in replies that did not arrive; it is absent in a run stopped before the key existed. |
 
 ### Launch records
 
@@ -84,9 +84,10 @@ Each `iterations/….json` records one finished iteration. The run-wide counts i
 | `scoring_seconds` | Number | Time the environments spent scoring, in seconds. With sampling workers, the record adds their times together. Absent in a record written before the key existed. |
 | `scores_empty_plan` | Integer | Empty-plan scores from environments whose first episode appears in this iteration's replies. The first preferred-plan check of a launch adds one. |
 | `returned_episodes`, `dropped_episodes_iteration` | Integer, each | Successfully scored episodes and failed episodes in the replies received this iteration. |
+| `undelivered_episodes_iteration` | Integer | Episodes that the workers finished this iteration in replies that did not arrive. With PPO the trainer waits for every worker, so a value above `0` means replies were lost, and the trainer warns. With IMPALA, an episode still on its way counts here in one iteration and is subtracted in a later one. Absent in a record written before the key existed. |
 | `episode_return_min`, `episode_return_mean`, `episode_return_max` | Number, each | Lowest, mean and highest sum of rewards among those successful episodes. |
 | `rllib_steps_sampled`, `rllib_steps_trained` | Integer, each | Steps RLlib reports sampling and step visits by its learner this iteration. With IMPALA, `rllib_steps_trained` is `0` for an iteration without a learner update. |
-| `rllib_worker_answers_dropped_lifetime` | Integer | Worker replies RLlib dropped across the run. |
+| `rllib_worker_answers_dropped_lifetime` | Integer | Worker replies RLlib dropped across the run. RLlib counts only replies that outlast one of its own timeouts. The trainer turns off its timeout for sampling, so the episodes of lost sampling replies show in `undelivered_episodes_iteration` instead. |
 | `episodes`, `dropped_episodes` | Integer, each | All completed episodes across workers and launches, and how many failed. |
 | `preferred_plan` | Object | On a periodic check, the preferred plan's `polygons` (array of integer IDs in choice order), objective value `objective` (number) and connectivity `PC` (number). |
 

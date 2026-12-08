@@ -1,4 +1,5 @@
 import json
+import logging
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -40,7 +41,7 @@ def test_time_rule_keeps_only_eligible_iterations(tmp_path, clock, started, publ
         patch("augurl.rl.run_training.monotonic", side_effect=clock),
         patch(
             "augurl.rl.run_training.iteration_record",
-            return_value={"steps": 8},
+            return_value={"steps": 8, "undelivered_episodes_iteration": 0},
         ),
     ):
         assert run_iterations(algo, settings, 0, summary) == reason
@@ -49,6 +50,36 @@ def test_time_rule_keeps_only_eligible_iterations(tmp_path, clock, started, publ
     assert algo.save_to_path.call_count == published
     assert summary["iterations"] == published
     assert len(list((tmp_path / "iterations").iterdir())) == published
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "lost", "warnings"),
+    [
+        ("ppo", 3, ["iteration 1: replies with 3 of 10 finished episodes did not arrive"]),
+        ("ppo", 0, []),
+        ("impala", 3, []),
+    ],
+)
+def test_undelivered_episodes_warn_with_ppo(tmp_path, caplog, algorithm, lost, warnings):
+    (tmp_path / "iterations").mkdir()
+    settings = SimpleNamespace(run_folder=tmp_path, hours=1, iterations=1, algorithm=algorithm)
+    summary = {"iterations": 0, "launches": [{"launch": 1}]}
+    row = {"returned_episodes": 6, "dropped_episodes_iteration": 1, "undelivered_episodes_iteration": lost}
+    with (
+        patch("augurl.rl.run_training.monotonic", return_value=0),
+        patch("augurl.rl.run_training.iteration_record", return_value=row),
+        caplog.at_level(logging.WARNING, logger="augurl"),
+    ):
+        assert run_iterations(algorithm_with_learner(Mock()), settings, 0, summary) == "iteration_limit"
+    assert [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING] == warnings
+    assert summary["launches"][0]["elapsed_hours"] == 0
+    assert json.loads((tmp_path / "iterations" / "0001.json").read_text(encoding="utf-8")) == {
+        **row,
+        "launch": 1,
+        "limit_seconds": None,
+        "checkpoint": "checkpoints/iteration_0001",
+        "scores_empty_plan": 0,
+    }
 
 
 @pytest.mark.parametrize("limit_seconds", [30, 75])
@@ -88,7 +119,8 @@ def test_periodic_policy_scoring_time_counts_towards_admission(tmp_path, monkeyp
     monkeypatch.setattr("augurl.rl.run_training.monotonic", lambda: now)
     monkeypatch.setattr("augurl.rl.run_training.write_json", write_record)
     monkeypatch.setattr(
-        "augurl.rl.run_training.iteration_record", lambda result, iteration, seconds: {"seconds": seconds}
+        "augurl.rl.run_training.iteration_record",
+        lambda result, iteration, seconds: {"seconds": seconds, "undelivered_episodes_iteration": 0},
     )
     module = Mock()
     module.save_to_path.side_effect = save_policy
@@ -249,6 +281,7 @@ def check_run(root):
         assert row["rllib_steps_trained"] > 0
         assert row["rllib_worker_answers_dropped_lifetime"] == 0
         assert row["dropped_episodes_iteration"] == row["dropped_episodes"] == 0
+        assert row["undelivered_episodes_iteration"] == 0
         assert row["episode_return_min"] <= row["episode_return_mean"] <= row["episode_return_max"]
         episodes += row["returned_episodes"]
         assert row["episodes"] == episodes

@@ -72,7 +72,9 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
         counter = ray.remote(  # pyright: ignore[reportCallIssue]  # Ray's remote overload omits the actor name option.
             num_cpus=0, name=_COUNTER_NAME
         )(EpisodeCounts)
-        self._counts = counter.remote(*algorithm.config.env_config.get("previous_episode_counts", (0, 0)))
+        counts = algorithm.config.env_config.get("previous_episode_counts", (0, 0))
+        self._counts = counter.remote(*counts)
+        self._completed = counts[0]
         try:
             ray.get(self._counts.snapshot.remote(), timeout=_COUNTER_START_TIMEOUT_S)
         except ray.exceptions.GetTimeoutError:
@@ -136,7 +138,12 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
         previous_replies = config.env_config.get("previous_dropped_replies", 0)
         if previous_replies:
             result["fault_tolerance"]["num_env_runners_dropped_lifetime"] += previous_replies
-        record_drop_share(result, config.env_config["max_drop_fraction"], completed, dropped)
+        # Episodes the workers finished in this round but whose replies did not arrive.
+        returns = (result.get("env_runners") or {}).get("case_returns") or {}
+        delivered = sum(int(value) for key in ("count", "dropped") if math.isfinite(value := returns.get(key, 0)))
+        undelivered = completed - self._completed - delivered
+        self._completed = completed
+        record_drop_share(result, config.env_config["max_drop_fraction"], completed, dropped, undelivered=undelivered)
 
 
 def iteration_record(result, iteration, seconds):
@@ -144,7 +151,8 @@ def iteration_record(result, iteration, seconds):
 
     Sampled steps include failed episodes within delivered worker answers. RLlib
     reports dropped worker answers separately as a lifetime count. The case
-    callback counts completed episodes across all worker incarnations.
+    callback counts completed episodes across all worker incarnations and, for
+    each round, those whose answers did not arrive.
     """
     runners = result.get("env_runners") or {}
     returns = runners.get("case_returns") or {}
@@ -179,6 +187,7 @@ def iteration_record(result, iteration, seconds):
         "rllib_steps_trained": int(steps_trained) if math.isfinite(steps_trained) else 0,
         "rllib_worker_answers_dropped_lifetime": int(result["fault_tolerance"]["num_env_runners_dropped_lifetime"]),
         "dropped_episodes_iteration": int(returns["dropped"]),
+        "undelivered_episodes_iteration": int(result["scenario_sampling"]["undelivered"]),
         "episodes": int(result["scenario_sampling"]["completed"]),
         "dropped_episodes": int(result["scenario_sampling"]["dropped"]),
     }

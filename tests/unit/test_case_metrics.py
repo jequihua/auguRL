@@ -61,7 +61,7 @@ def test_iteration_uses_only_delivered_samples_and_excludes_failed_returns():
         result["env_runners"]["num_env_steps_sampled"] = steps
         result["learners"] = {"__all_modules__": {"num_env_steps_trained": 10}}
         result["fault_tolerance"] = {"num_env_runners_dropped_lifetime": iteration}
-        result["scenario_sampling"] = {"completed": 4 + iteration, "dropped": 1}
+        result["scenario_sampling"] = {"completed": 4 + iteration, "dropped": 1, "undelivered": iteration - 1}
         row = iteration_record(result, iteration, 0.25)
         assert len(samples) == count
         assert row["steps_sampled_iteration"] == steps
@@ -75,6 +75,7 @@ def test_iteration_uses_only_delivered_samples_and_excludes_failed_returns():
         assert row["rllib_worker_answers_dropped_lifetime"] == iteration
         assert row["dropped_episodes_iteration"] == dropped
         assert row["dropped_episodes"] == 1
+        assert row["undelivered_episodes_iteration"] == iteration - 1
 
     del result["env_runners"]["case_returns"]["scores_empty_plan"]
     assert iteration_record(result, iteration, 0.25)["scores_empty_plan"] == 0
@@ -89,7 +90,7 @@ def test_iteration_records_steps_when_the_learner_has_no_update():
     result = learner.reduce(compile=True)
     result["env_runners"]["num_env_steps_sampled"] = 2
     result["fault_tolerance"] = {"num_env_runners_dropped_lifetime": 0}
-    result["scenario_sampling"] = {"completed": 1, "dropped": 0}
+    result["scenario_sampling"] = {"completed": 1, "dropped": 0, "undelivered": 0}
 
     other_fields = []
     for metrics, expected_steps in [
@@ -146,7 +147,7 @@ def test_iteration_score_routes_and_scoring_seconds():
         result["env_runners"]["num_env_steps_sampled"] = result["env_runners"]["case_returns"]["steps"]
         result["learners"] = {"__all_modules__": {"num_env_steps_trained": 1}}
         result["fault_tolerance"] = {"num_env_runners_dropped_lifetime": 0}
-        result["scenario_sampling"] = {"completed": iteration + 1, "dropped": 1}
+        result["scenario_sampling"] = {"completed": iteration + 1, "dropped": 1, "undelivered": 0}
         row = iteration_record(result, iteration, 1)
         assert row["scores_by_route"] == routes
         assert row["scoring_seconds"] == seconds
@@ -195,8 +196,30 @@ def test_continued_session_starts_at_the_last_committed_counts(case_run):
     worker.on_episode_end(env_runner=None, episode=episode([float("nan")], failed=True))
     result = {"fault_tolerance": {"num_env_runners_dropped_lifetime": 2}}
     driver.on_train_result(algorithm=algorithm, result=result)
-    assert result["scenario_sampling"] == {"completed": 40, "dropped": 2, "drop_share": 0.05}
+    assert result["scenario_sampling"] == {"completed": 40, "dropped": 2, "drop_share": 0.05, "undelivered": 1}
     assert result["fault_tolerance"]["num_env_runners_dropped_lifetime"] == 5
+
+
+@pytest.mark.parametrize(
+    "case_run",
+    [None, {"episodes": 39, "dropped_episodes": 1, "rllib_worker_answers_dropped_lifetime": 0}],
+    indirect=True,
+)
+def test_undelivered_episodes_are_finished_minus_delivered_in_each_round(case_run):
+    algorithm, driver, _ = case_run
+    worker = CaseTrainingCallbacks()
+    nan = float("nan")
+    for finished, returns, undelivered in [
+        (5, {"count": 3, "dropped": 1}, 1),
+        (2, {"count": 2, "dropped": 0}, 0),
+        (4, {"count": nan, "dropped": nan}, 4),
+        (0, None, 0),
+    ]:
+        for _ in range(finished):
+            worker.on_episode_end(env_runner=None, episode=episode([1.0]))
+        result = {"env_runners": {"case_returns": returns}}
+        driver.on_train_result(algorithm=algorithm, result=result)
+        assert result["scenario_sampling"]["undelivered"] == undelivered
 
 
 @pytest.mark.parametrize(
@@ -247,7 +270,7 @@ def test_drop_limit_includes_timed_out_and_recreated_runners(case_run):
     stalled.on_episode_end(env_runner=runner, episode=episode([float("nan")], failed=True))
     result = {}
     driver.on_train_result(algorithm=algorithm, result=result)
-    assert result["scenario_sampling"] == {"completed": 20, "dropped": 1, "drop_share": 0.05}
+    assert result["scenario_sampling"] == {"completed": 20, "dropped": 1, "drop_share": 0.05, "undelivered": 20}
 
     # The stalled actor dies without an on_sample_end. Its replacement uses
     # the same worker index and returns one failure and ten successful plans.
@@ -258,7 +281,7 @@ def test_drop_limit_includes_timed_out_and_recreated_runners(case_run):
     replacement.on_episode_end(env_runner=runner, episode=episode([float("nan")], failed=True))
     with pytest.raises(DroppedEpisodeLimit) as error:
         driver.on_train_result(algorithm=algorithm, result={})
-    assert error.value.statistics == {"completed": 31, "dropped": 2, "drop_share": 2 / 31}
+    assert error.value.statistics == {"completed": 31, "dropped": 2, "drop_share": 2 / 31, "undelivered": 11}
 
 
 def test_run_wide_counts_are_one_snapshot_while_another_worker_finishes(case_run):
@@ -283,7 +306,7 @@ def test_run_wide_counts_are_one_snapshot_while_another_worker_finishes(case_run
     with patch.object(handle.snapshot, "remote", new=delayed_snapshot_answer):
         result = {}
         driver.on_train_result(algorithm=algorithm, result=result)
-    assert result["scenario_sampling"] == {"completed": 38, "dropped": 1, "drop_share": 1 / 38}
+    assert result["scenario_sampling"] == {"completed": 38, "dropped": 1, "drop_share": 1 / 38, "undelivered": 38}
 
     driver.on_train_result(algorithm=algorithm, result=result)
-    assert result["scenario_sampling"] == {"completed": 40, "dropped": 2, "drop_share": 0.05}
+    assert result["scenario_sampling"] == {"completed": 40, "dropped": 2, "drop_share": 0.05, "undelivered": 2}

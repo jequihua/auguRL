@@ -8,7 +8,7 @@ from pathlib import Path
 
 from augurl import __version__
 
-# A time limit ended the launch; the run can be continued.
+# A launch stopped before the run reached its iterations; the run can be continued.
 _CONTINUE_LATER = 75
 
 
@@ -125,9 +125,14 @@ def _run(options):
                     require_graphab=options.require_graphab,
                 )
                 folder = settings.run_folder
-                if summary.get("iterations") == 0:
-                    print("augurl: no iteration has finished; nothing to judge", file=sys.stderr)
-                    return 0
+                finished = summary.get("iterations", 0)
+                if finished < settings.iterations:
+                    print(
+                        f"augurl: {finished} of {settings.iterations} iterations have finished; "
+                        "continue the run with --continue",
+                        file=sys.stderr,
+                    )
+                    return _CONTINUE_LATER
                 graphab_jar, java = graphab_paths(settings.graphab_jar, settings.java)
             else:
                 checkpoint = options.checkpoint

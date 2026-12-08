@@ -48,7 +48,7 @@ def test_train_passes_launch_tools_to_final_judgment(
     config = _write_settings(tmp_path, **file_settings)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("AUGURL_GRAPHAB_JAR", raising=False)
-    train = Mock(return_value={})
+    train = Mock(return_value={"iterations": 1})
     judge = Mock()
     monkeypatch.setattr(case_training, "_train_case", train)
     monkeypatch.setattr(case_judging, "judge_case", judge)

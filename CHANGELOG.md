@@ -4,6 +4,26 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.7.0
+
+8 December 2026.
+
+- **Judging and exit status.** When training ends without an error and
+  the run has iterations left, `train` skips judging, reports how many
+  have finished and exits with status `75`. On a training timeout,
+  `train` prints the timeout message and also exits with `75`. Other
+  training errors exit with `1`. Job scripts must resume the run with
+  `--continue` on `75`. The launch that reaches the target judges the policy.
+- **Lost episodes.** Each iteration record includes
+  `undelivered_episodes_iteration`. With PPO the trainer warns when
+  a reply containing finished episodes goes missing. Version 0.6.0
+  turned off RLlib's timeout for sampling, so
+  `rllib_worker_answers_dropped_lifetime` misses lost sampling replies.
+- **Cluster jobs and logs.** The cluster guide explains how to budget
+  time for judging and how to continue a run across a chain of jobs.
+  The run-folder reference explains where to find Ray's logs if the
+  trainer managed to copy them after a stopped launch.
+
 ## 0.6.0
 
 8 December 2026.

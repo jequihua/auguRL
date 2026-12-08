@@ -63,6 +63,7 @@ def completed(tmp_path, monkeypatch, request):
             "episodes": 4 * iteration,
             "dropped_episodes": 0,
             "rllib_worker_answers_dropped_lifetime": 0,
+            "undelivered_episodes_iteration": 0,
         },
     )
     summary = case_training.train_case(settings)
@@ -121,6 +122,7 @@ def failed_preparation(tmp_path, monkeypatch):
             "episodes": iteration,
             "dropped_episodes": 0,
             "rllib_worker_answers_dropped_lifetime": 0,
+            "undelivered_episodes_iteration": 0,
         },
     )
     with pytest.raises(FileNotFoundError, match="missing case input"):
@@ -499,7 +501,6 @@ def test_launch_history_preserves_both_requests(source, tmp_path, monkeypatch):
             iterations=5, hours=0.0002, num_env_runners=2, sample_timeout_s=90, start_timeout_s="auto", log_level="INFO"
         ),
     ]
-    monkeypatch.setattr("augurl.rl.case_judging.judge_case", lambda *args, **kwargs: None)
     submitted = []
     for number, request in enumerate(requests, 1):
         values = dict(fixed, **request)
@@ -509,7 +510,7 @@ def test_launch_history_preserves_both_requests(source, tmp_path, monkeypatch):
             submitted.append(content)
             path.write_bytes(content)
             args = ["train", str(path)]
-            assert main(args if number == 1 else args + ["--continue"]) == 0
+            assert main(args if number == 1 else args + ["--continue"]) == 75
         else:
             case_training.train_case(CaseTrainingSettings(**values), continue_run=number > 1)
         summary = json.loads((folder / "summary.json").read_bytes())

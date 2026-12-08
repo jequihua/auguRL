@@ -42,7 +42,9 @@ def test_missing_scorer_leaves_run_folder_absent(scoring_settings):
 def test_iteration_without_a_scorer_publishes_no_preferred_plan(scoring_settings, monkeypatch):
     folder = scoring_settings.run_folder
     (folder / "iterations").mkdir(parents=True)
-    monkeypatch.setattr(run_training, "iteration_record", lambda result, iteration, seconds: {})
+    monkeypatch.setattr(
+        run_training, "iteration_record", lambda result, iteration, seconds: {"undelivered_episodes_iteration": 0}
+    )
     summary = {"iterations": 0, "launches": [{"launch": 1}]}
     run_training.run_iterations(algorithm_with_learner(), scoring_settings, monotonic(), summary)
     row = json.loads((folder / "iterations/0001.json").read_bytes())
@@ -72,6 +74,7 @@ def training_session(monkeypatch):
             "dropped_episodes": 0,
             "rllib_worker_answers_dropped_lifetime": 0,
             "scores": 5,
+            "undelivered_episodes_iteration": 0,
         },
     )
     return session

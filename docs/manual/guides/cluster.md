@@ -17,11 +17,25 @@ it stands.
    workers. If the run summary has no `launch_seed_spacing`, set
    `num_env_runners` to `16` or fewer for a continuation because the trainer
    refuses `auto` when it gives more.
-2. Set `hours` below the job's wall-time limit. Leave time for the command
-   to save the final state and judge the policy before Slurm stops the job.
-3. Start a new run in the first job. For each later job, raise the total
-   `iterations` in the settings file and use `--continue` with the same
-   run folder.
+2. Set `hours` below the job's wall-time limit so the trainer has time
+   to save the final state. If training ends without an error but the
+   run has iterations left, `train` reports how many have finished,
+   skips judging and exits with status `75`. Only the job that reaches
+   `iterations` needs time for judging.
+
+    Judging builds the problem once and gives the preferred plan, each
+    drawn plan and each random plan one full score. The defaults of
+    `--draws 10` and `--random-plans 3` give 14 full scores. If a full
+    score takes about 25 minutes, allow about 6 hours for scoring plus
+    the build time. When the Graphab comparison runs, Graphab scores the
+    empty plan and each plan again. With `--draws 0 --random-plans 0`,
+    judging takes one build and one full score with the trainer's scorer.
+    To judge more plans later, pass your run folder to `judge` in a
+    separate job, for example `python -m augurl judge runs/habitat`.
+
+3. Set `iterations` to the total for the run in the first job. Use
+   `--continue` in the same run folder for each later job. Raise
+   `iterations` only if you want to train further after reaching the total.
 
 ## Size the Rounds of a Large Case
 
@@ -102,14 +116,13 @@ Submit the first job.
 sbatch examples/cluster/slurm_job.sh
 ```
 
-After that job finishes and you have raised `iterations`, submit a
-continuation.
+If the trainer exits with status `75`, submit a continuation.
 
 ```bash
 sbatch examples/cluster/slurm_job.sh --continue
 ```
 
-## Restart a Stuck Launch
+## Continue a Run in Later Jobs
 
 The [launch settings](../reference/settings.md#the-launch) give you two limits.
 The default `start_timeout_s: auto` allows 900 seconds plus three times
@@ -120,24 +133,32 @@ iteration so far for one training step. The deadline set by `hours`
 still applies.
 
 The progress lines on standard error show which stage the launch
-reached. Exit status 75 means a time limit stopped it. Use
-`--continue` to resume in the same run folder. Both limits also work
-when the job script starts the trainer in the background.
+reached. Exit status `75` means the run has iterations left because a
+time limit or the deadline set by `hours` stopped the launch. On a
+training timeout, `train` prints the timeout message. Resume on `75`
+with `--continue` in the same run folder. Other training errors exit
+with `1`. Both limits also work when the job script starts the trainer
+in the background.
 
-This Slurm sketch has not been run. Copy `examples/cluster/slurm_job.sh` to
+Slurm's `afterok` starts the next job only after exit status `0`, so
+the chain stops at the first launch that leaves iterations unfinished.
+
+This sketch has not been run on Slurm. Copy `examples/cluster/slurm_job.sh` to
 `retry-job.sh` in the submission folder and replace its training
 command with the lines below. Submit it with `sbatch retry-job.sh`.
-The first job can submit one continuation. That job receives
-`--continue`, so it cannot submit another.
+The first job starts the run with up to five continuations available.
+Each later job receives `--continue` and a `JOBS_LEFT` count one lower
+than the job that submitted it.
 
 ```bash
+jobs_left=${JOBS_LEFT:-5}
 if python -m augurl train settings.yaml "$@"; then
     exit 0
 else
     status=$?
 fi
-if [[ $status -eq 75 && $# -eq 0 ]]; then
-    sbatch retry-job.sh --continue
+if [[ $status -eq 75 && $jobs_left -gt 0 ]]; then
+    sbatch --export=ALL,JOBS_LEFT=$((jobs_left - 1)) retry-job.sh --continue
 fi
 exit "$status"
 ```

@@ -54,7 +54,13 @@ def launch(tmp_path, monkeypatch):
             raise
 
     def record(result, iteration, seconds):
-        return {"iteration": iteration, "seconds": seconds, "episodes": 4, "scores": 1}
+        return {
+            "iteration": iteration,
+            "seconds": seconds,
+            "episodes": 4,
+            "scores": 1,
+            "undelivered_episodes_iteration": 0,
+        }
 
     monkeypatch.setattr(run_training, "training_session", session)
     monkeypatch.setattr(run_training, "iteration_record", record)
@@ -302,13 +308,29 @@ def test_cli_exit_status_and_last_line(train_command, monkeypatch, capsys, error
         assert lines == [last]
 
 
-def test_cli_skips_judging_when_no_iteration_finished(train_command, monkeypatch, capsys):
-    judge = Mock(side_effect=AssertionError("no checkpoint to judge"))
+@pytest.mark.parametrize(("iterations", "finished"), [(1, 0), (3, 2)])
+def test_cli_continues_later_without_judging_an_unfinished_run(tmp_path, monkeypatch, capsys, iterations, finished):
+    path = tmp_path / "settings.yaml"
+    path.write_text(
+        f"case_folder: case\nbudget: 2\ndistance: 5\nhours: 1\niterations: {iterations}\n", encoding="utf-8"
+    )
+    judge = Mock(side_effect=AssertionError("an unfinished run is not judged"))
     monkeypatch.setattr(case_judging, "judge_case", judge)
-    monkeypatch.setattr(case_training, "_train_case", Mock(return_value={"iterations": 0}))
-    assert main(train_command) == 0
-    assert capsys.readouterr().err.splitlines()[-1] == "augurl: no iteration has finished; nothing to judge"
+    monkeypatch.setattr(case_training, "_train_case", Mock(return_value={"iterations": finished}))
+    assert main(["train", str(path), "--run-folder", str(tmp_path / "run")]) == 75
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        f"augurl: {finished} of {iterations} iterations have finished; continue the run with --continue"
+    )
     judge.assert_not_called()
+
+
+def test_cli_judges_a_finished_run(train_command, tmp_path, monkeypatch):
+    judge = Mock()
+    monkeypatch.setattr(case_judging, "judge_case", judge)
+    monkeypatch.setattr(case_training, "_train_case", Mock(return_value={"iterations": 1}))
+    assert main(train_command) == 0
+    judge.assert_called_once()
+    assert judge.call_args.args == (tmp_path / "run", None)
 
 
 def test_progress_lines(train_command, monkeypatch, capsys):
@@ -319,7 +341,7 @@ def test_progress_lines(train_command, monkeypatch, capsys):
     monkeypatch.setattr(case_training, "_train_case", report_progress)
     logger = logging.getLogger("augurl")
     handlers, level, propagate = list(logger.handlers), logger.level, logger.propagate
-    assert main(train_command) == 0
+    assert main(train_command) == 75
     pair = r"\d\d"
     timestamp = rf"\d{{4}}-{pair}-{pair} {pair}:{pair}:{pair}"
     assert re.search(

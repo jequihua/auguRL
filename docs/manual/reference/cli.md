@@ -4,9 +4,9 @@
 
 `python -m augurl` exits with code `0` on success, `1` if the command
 fails while running, `2` if the parser rejects the arguments and `75` if
-a timeout ended the command, as when a launch of `train` outlasts a time
-limit, `start_timeout_s` or `sample_timeout_s`; continue such a run with
-`--continue`.
+a time limit, `start_timeout_s` or `sample_timeout_s`, or the deadline
+set by `hours` stopped a launch of `train` before the run reached its
+`iterations`; continue such a run with `--continue`.
 Errors go to standard error on one line beginning with `augurl:`. For an
 error that the package does not raise for a user's input, such as
 `KeyError`, Python's traceback comes first and the line names the type
@@ -21,7 +21,8 @@ of the error.
 
 Train a restoration policy, then judge its last saved checkpoint.
 While it trains, it prints a line with the time for each stage on standard
-error. When no iteration has finished, it skips judging and says so.
+error. When the run has not reached its `iterations`, it skips judging,
+says how many iterations have finished and exits with code `75`.
 
 ```text
 usage: python -m augurl train [-h] [--run-folder RUN_FOLDER] [--continue]

@@ -75,7 +75,10 @@ def preferred_run(tmp_path, monkeypatch):
     settings = CaseTrainingSettings.model_validate(json.loads((folder / "settings.json").read_bytes()))
     settings = settings.model_copy(update={"iterations": 5, "best_policy_every": 1})
     summary = {"iterations": 2, "launches": [{"launch": 2}]}
-    monkeypatch.setattr("augurl.rl.run_training.iteration_record", lambda result, iteration, seconds: {})
+    monkeypatch.setattr(
+        "augurl.rl.run_training.iteration_record",
+        lambda result, iteration, seconds: {"undelivered_episodes_iteration": 0},
+    )
     # Count only activity after the case and its first gains have been prepared.
     log.write_bytes(b"")
     closed.write_bytes(b"")

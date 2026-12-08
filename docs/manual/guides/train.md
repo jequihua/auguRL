@@ -23,7 +23,7 @@ environment active.
 | `probability` | Set the probability of dispersal at `distance`, between zero and one, excluding both ends. A higher value gives distant patches more weight. |
 | `cutoff` | The Python scorer omits pairs below this probability. Use zero for all pairs, or a positive cutoff if you can accept the omitted contribution in exchange for shorter searches. |
 | `iterations` | Set a total number of policy updates. You can examine the first policies and raise this target in a later launch. |
-| `hours` | Allow enough time for a launch to finish an iteration. If your job has a time limit, leave time after training for judging. |
+| `hours` | Allow enough time for a launch to finish an iteration. If your job has a time limit, leave time for judging in the launch that reaches `iterations`. |
 | `num_env_runners` | Use `auto` or set a number of sampling workers that leaves one processor for the main process. With zero, the main process samples. |
 | `train_batch_size` | Set the target number of sampled steps per update. Choose a batch you can collect within the launch, and keep it at least as large as `minibatch_size`. |
 
@@ -57,9 +57,11 @@ Start the first launch with your settings file.
 python -m augurl train settings.yaml
 ```
 
-After training, the command judges the last saved policy. To continue,
-keep the same run folder. If the run has reached its iteration target,
-raise `iterations` to the new total. Then start another launch.
+When the run reaches its `iterations`, the command judges the last saved
+policy. A launch that stops earlier skips judging and exits with code
+`75`. To continue, keep the same run folder. If the run has reached its
+iteration target, raise `iterations` to the new total. Then start another
+launch.
 
 ```bash
 python -m augurl train settings.yaml --continue
