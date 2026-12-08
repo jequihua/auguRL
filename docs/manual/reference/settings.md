@@ -101,17 +101,18 @@ an iteration can finish without an update.
 
 ## The Launch
 
-These six settings may change when you continue a run. Of the other
+These seven settings may change when you continue a run. Of the other
 settings, only `graphab_jar` and `java` may change.
 
 | Name | Default | Allowed values | Meaning |
 | --- | --- | --- | --- |
 | `num_env_runners` | `0` | Integer from `0` to `4096` inclusive or `auto` | Number of sampling workers. With zero, the main process samples. `auto` uses one worker fewer than the processors available to the process, up to 4096 workers. Before training starts, the trainer refuses a number that leaves no processor for the main process. |
-| `sample_timeout_s` | `1800.0` | Number from `1` to `604800` inclusive | Maximum wait for a remote sampling worker, in seconds. IMPALA does not use this setting. |
+| `sample_timeout_s` | `auto` | `auto` or number from `1` to `604800` inclusive | Longest time the training step of one iteration may take, in seconds. With `auto`, the first iteration of a run has no limit, and each later one may take 900 seconds plus three times the longest iteration so far. A training step that takes longer ends the launch: `train` exits with status 75, and `--continue` resumes the run. The limit does not run past `hours`. |
 | `log_level` | `ERROR` | `DEBUG`, `INFO`, `WARN`, `WARNING`, `ERROR`, `CRITICAL` | RLlib logging level. |
 | `iterations` | `required` | Positive integer | Total target number of finished iterations across all launches. |
 | `best_policy_every` | `null` | Positive integer or `null` | Interval in iterations between scores of the preferred plan to find the best policy. With `null`, skip these checks. |
 | `hours` | `required` | Positive number | Wall-clock allowance in hours for this launch. |
+| `start_timeout_s` | `auto` | `auto` or number from `1` to `604800` inclusive | Longest time a launch may take to start Ray and its sampling workers, in seconds. With `auto`, the limit is 900 seconds plus three times the time the launch took to build the problem, which the launch record holds as `problem_build_seconds`. A start that takes longer ends the launch: `train` exits with status 75, and `--continue` resumes the run. The limit does not run past `hours`. |
 
 ## The Scorer
 

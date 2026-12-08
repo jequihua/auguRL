@@ -4,6 +4,27 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.6.0
+
+8 December 2026.
+
+- **Time limits on training.** With PPO, RLlib waits for every sampling
+  worker, so a slow worker's episodes count towards the round. `sample_timeout_s`
+  now limits the training step of an iteration and defaults to `auto`.
+  If you already set a number, a training step that takes longer ends
+  the launch. The new `start_timeout_s` limits the start of Ray and
+  its workers. Either timeout gives exit status 75, and `--continue`
+  resumes the run. The deadline set by `hours` can stop startup or
+  the training step of an iteration.
+- **Diagnosing a stopped launch.** The trainer prints progress lines
+  for each stage on standard error. When it copies Ray's logs after
+  a stopped launch, `ray_logs` in the launch record points to the copy
+  in the run folder. If a round returns no episodes, the trainer reports
+  that every sampling worker failed or was restarting.
+  For an unexpected error, the command prints a traceback.
+- **Judging after training.** When no iteration has finished, `train`
+  skips judging and reports that there is nothing to judge.
+
 ## 0.5.2
 
 7 December 2026.

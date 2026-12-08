@@ -35,7 +35,10 @@ the folder and, outside a scheduler, the extra processes finish scoring.
 A launch is one start of the training program. The setting `iterations`
 counts finished iterations across launches. The setting `hours` limits the time allowed for one launch. Before starting another iteration, the trainer estimates
 whether there is time to finish it, using the longest iteration recorded so
-far and a margin. An unexpectedly slow training step can still run over time.
+far and a margin. If a training step runs past `hours`, the trainer stops it at the
+deadline; the iteration is lost, and the launch ends as finished. Saving
+the policy and scoring the preferred plan are not stopped and can still
+run over time.
 
 <figure markdown="span">
   ![Time line of two launches above the contents of the run folder. Launch 1 finishes iterations 1 and 2 and is stopped during iteration 3, which is lost. Launch 2 continues from iteration 2, repeats iteration 3 and adds iteration 4. The folder keeps a record, a policy and a state for each finished iteration.](../figures/run-folder.svg){ width="720" }

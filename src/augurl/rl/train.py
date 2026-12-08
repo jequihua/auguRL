@@ -398,7 +398,9 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
     """Run the configured algorithm in a local Ray runtime for the duration of the context.
 
     On exit, stop the algorithm and shut down Ray, waiting for its
-    processes. Restore the process's thread and environment settings.
+    processes. After a `KeyboardInterrupt`, shut down Ray without stopping
+    the algorithm, whose stop would wait for every sampling worker.
+    Restore the process's thread and environment settings.
 
     Parameters
     ----------
@@ -438,6 +440,7 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
     previous = {name: os.environ.get(name) for name in settings}
     previous_threads = torch.get_num_threads()
     algo = None
+    interrupted = False
     try:
         os.environ.update(settings)
         torch.set_num_threads(1)
@@ -454,9 +457,13 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
                     )
                 algo = config.algo_class(config=config, storage=training_storage(directory))
                 yield algo
+            except KeyboardInterrupt:
+                # Stopping the algorithm waits for every sampling worker; a stuck one would hold it for ever.
+                interrupted = True
+                raise
             finally:
                 try:
-                    if algo is not None:
+                    if algo is not None and not interrupted:
                         algo.stop()
                 finally:
                     ray.shutdown(wait_for_processes=True)

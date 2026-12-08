@@ -7,6 +7,11 @@ next step. An ellipsis (`…`) stands for a path, count or other value.
 | --- | --- | --- |
 | `Ray's helper processes did not start within … seconds.` | The trainer waited 300 seconds for Ray's helpers. In an earlier trial, Ray started them through `uv` and they could not find the environment. The package disables that behaviour. A launch through `uv run` with this setting has not been tried. | Activate the package environment and start training with its Python. Check the Ray logs if startup still fails. |
 | A cluster launch ends before its first iteration and Ray reports that the node timed out during startup. | Ray's helper processes can take too long to import Python packages from a network file system. | [Build the environment on the node's disk](cluster.md#keep-the-environment-on-the-nodes-disk). |
+| `start_timeout_s: Ray and the sampling workers were not ready after … seconds.` | The launch used its startup allowance before the workers were ready or the trainer had restored its state. | Check the last progress line and Ray's logs. If a normal start needs longer, raise `start_timeout_s` and resume with `--continue`. |
+| `sample_timeout_s: iteration … did not finish within … seconds.` | The training step exceeded its limit before the trainer could save the iteration. | Check Ray's logs and resume with `--continue`. If the same iteration times out again, raise `sample_timeout_s` or start a new run with a smaller `train_batch_size`. |
+| `iteration … received no episode: every sampling worker failed or was restarting during the round` | No sampling worker returned an episode for the trainer to learn from. | Read the worker logs for the cause, correct it and resume with `--continue`. |
+| `the launch did not end within … seconds after its time limit; the process exits. Continue the run with --continue.` | Ray did not finish cleanup after a timeout. The trainer exited with status 75. | Use `--continue` in the same run folder to retry from the last completed iteration, or from the start if none finished. |
+| `no iteration has finished; nothing to judge` | The run has no saved policy to judge. | Increase `hours` to cover startup and a whole iteration, or start a new run with a smaller `train_batch_size`. |
 | `run_folder must be new or empty: …` | The folder already contains files. Even a first launch that stopped during case preparation leaves files behind. | Choose a new or empty folder for a new run. To resume training in its original folder, use `--continue`. The same option retries a first launch that stopped during case preparation. |
 | `cannot continue: first_gains.json is missing from the run folder` | The run has finished iterations, but its folder no longer contains `first_gains.json`. | Restore the file from a copy, or start a new run in a new or empty folder. |
 | `run_folder has no resumable training state` | You requested a continuation in a folder without the training lock file. | Set `run_folder` to the folder of the run you want to resume. For a new run, choose a new or empty folder and omit `--continue`. |
@@ -28,9 +33,12 @@ next step. An ellipsis (`…`) stands for a path, count or other value.
 | `with algorithm impala, minibatch_size must be a multiple of 50` | You set `algorithm: impala` with a `minibatch_size` that is not a multiple of 50. | Set `minibatch_size` to a multiple of 50, such as the default of 500. |
 | `static reward scale unavailable; use reward_scale='initial_objective'` | The objective cannot supply a static reward scale for this problem. | If the empty plan has a positive objective, choose `reward_scale: initial_objective` for a new run. For a problem of your own, you can instead supply a static scale in the objective. |
 
-After a Ray runtime failure, open `summary.json` in the run folder.
-The failed launch's `ray_runtime_directory` gives the temporary folder
-where Ray kept its logs.
+After a stopped launch, open its record in `summary.json`. If it has
+`ray_logs`, that path names the copy of Ray's logs in the run folder.
+If it has `ray_runtime_directory`, you can also look in that temporary
+folder on the node. A forced exit during Ray shutdown can leave both
+paths unrecorded. The last progress line on standard error shows which
+stage the trainer reached.
 
 ## Where Next
 

@@ -492,8 +492,12 @@ def test_launch_history_preserves_both_requests(source, tmp_path, monkeypatch):
     fixed = dict(case_folder=str(case), run_folder=str(folder), budget=2, distance=6)
     # Both deadlines expire at admission, before Ray starts.
     requests = [
-        dict(iterations=3, hours=0.0001, num_env_runners=0, sample_timeout_s=60, log_level="ERROR"),
-        dict(iterations=5, hours=0.0002, num_env_runners=2, sample_timeout_s=90, log_level="INFO"),
+        dict(
+            iterations=3, hours=0.0001, num_env_runners=0, sample_timeout_s=60, start_timeout_s=600, log_level="ERROR"
+        ),
+        dict(
+            iterations=5, hours=0.0002, num_env_runners=2, sample_timeout_s=90, start_timeout_s="auto", log_level="INFO"
+        ),
     ]
     monkeypatch.setattr("augurl.rl.case_judging.judge_case", lambda *args, **kwargs: None)
     submitted = []

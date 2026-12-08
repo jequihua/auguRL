@@ -23,6 +23,36 @@ it stands.
    `iterations` in the settings file and use `--continue` with the same
    run folder.
 
+## Size the Rounds of a Large Case
+
+With PPO, divide `train_batch_size` by `num_env_runners` to find each
+worker's share of the steps in a round. Each worker samples whole
+episodes until it has its share. With `scoring: end_only`, each episode
+ends with one full score. The round waits for its slowest worker, so a
+single slow step can lengthen the whole iteration.
+
+Suppose 60 workers sample 25-step episodes and each full score takes
+about 25 minutes. Reducing the batch to `train_batch_size: 1500` cuts
+the number of full scores each worker must finish.
+
+| Batch size in steps | Episodes per worker | Time per iteration |
+| --- | --- | --- |
+| 4,000 (default) | 3 | At least 75 minutes |
+| 1,500 | 1 | At least 25 minutes |
+
+Whether the smaller batch learns as well per hour has not been tested.
+
+Choose a batch size that is a multiple of the number of workers times
+the episode length in steps. If episode lengths vary, use the shortest
+one, since it gives a worker the most episodes and full scores for its
+share of the steps. Keep `minibatch_size` at or below `train_batch_size`.
+
+Allow enough `hours` for startup and at least one whole iteration. If
+the deadline stops the run before its first iteration finishes, there
+is no iteration to save. Continuing with the same settings can lose the
+same round again. Increase `hours` for the continuation, or start a new
+run with a smaller `train_batch_size`.
+
 ## Keep the Environment on the Node's Disk
 
 Ray starts helper processes that each import Python packages. On one cluster
@@ -79,6 +109,43 @@ continuation.
 sbatch examples/cluster/slurm_job.sh --continue
 ```
 
+## Restart a Stuck Launch
+
+The [launch settings](../reference/settings.md#the-launch) give you two limits.
+The default `start_timeout_s: auto` allows 900 seconds plus three times
+the measured problem build time for Ray and its sampling workers to start.
+The default `sample_timeout_s: auto` leaves the first iteration without
+a sampling limit, then allows 900 seconds plus three times the longest
+iteration so far for one training step. The deadline set by `hours`
+still applies.
+
+The progress lines on standard error show which stage the launch
+reached. Exit status 75 means a time limit stopped it. Use
+`--continue` to resume in the same run folder. Both limits also work
+when the job script starts the trainer in the background.
+
+This Slurm sketch has not been run. Copy `examples/cluster/slurm_job.sh` to
+`retry-job.sh` in the submission folder and replace its training
+command with the lines below. Submit it with `sbatch retry-job.sh`.
+The first job can submit one continuation. That job receives
+`--continue`, so it cannot submit another.
+
+```bash
+if python -m augurl train settings.yaml "$@"; then
+    exit 0
+else
+    status=$?
+fi
+if [[ $status -eq 75 && $# -eq 0 ]]; then
+    sbatch retry-job.sh --continue
+fi
+exit "$status"
+```
+
+If the same iteration times out in two successive launches, its limit
+is too short or the round is too large. Raise `sample_timeout_s`
+before continuing, or start a new run with a smaller `train_batch_size`.
+
 ## Find the Logs after a Failure
 
 Ray writes its runtime files to a short temporary folder under `/tmp` on
@@ -86,11 +153,19 @@ Linux or under the system temporary directory on Windows. After a successful
 run, the trainer removes the folder as far as the operating system allows.
 On Windows, the folder stays because Ray holds its log files open.
 A later training removes it once the process that wrote the logs has ended.
-If an error escapes the Ray runtime, the trainer keeps the folder. The
-failed launch in `summary.json` names it under `ray_runtime_directory`.
-Look there on the node that ran the job. The trainer never removes a
-folder it kept after a Ray runtime error or one left by an interrupted
-or killed training process. Delete it when you no longer need it.
+When an error, a time limit or the deadline stops the launch in Ray,
+check the launch in `summary.json`. If it records
+`ray_runtime_directory`, that is the temporary folder the trainer kept
+on the node. The trainer never removes a folder it kept after a stop
+or one left by an interrupted or killed process. Delete it when you
+no longer need it.
+
+A node may empty `/tmp` after the job. Once Ray shuts down, the trainer
+tries to copy its session logs into `ray/<launch>/ray-logs/` in the run
+folder. If the launch records `ray_logs`, look there for the copy.
+If Ray produced no logs or the copy failed, the launch has no
+`ray_logs` entry. A forced exit during shutdown can leave both paths unrecorded.
+In that case, check the last progress line on standard error.
 
 ## Where Next
 

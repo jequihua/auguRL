@@ -16,7 +16,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `iterations/` | Folder | One numbered record, `iterations/….json`, per finished iteration. |
 | `checkpoints/` | Folder | Saved policies in `iteration_…/` folders. A retry can use `iteration_…_launch_…/`. |
 | `s/` | Folder | Training state for continuation, in `s/…-…/` for each launch and iteration number. |
-| `ray/` | Folder | Ray's training output under the launch number. |
+| `ray/` | Folder | Ray's training output under the launch number. After a stopped launch, `ray/…/ray-logs/` holds a copy of Ray's logs. |
 | `summary.json` | JSON object | Training progress, score counts and launch history. |
 | `results.json`, `results-….txt` | JSON object, text file | Latest judgment and its printed table. Earlier tables keep their names. |
 | `plan-….shp` | Shapefile geometry | Original polygons of the judged policy's preferred plan, in choice order. |
@@ -42,10 +42,10 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `launches` | Array of objects | Launch records in order, starting with the first. |
 | `launch_seed_spacing` | Integer | Spacing between the seeds of successive launches. Absent in a run folder made before the key existed. Such a folder allows at most sixteen sampling workers per launch. |
 | `status` | String | `training`, `finished` or `failed` for the latest launch. |
-| `stop_reason` | String or `null` | `iteration_limit` means the run reached `iterations`. With `deadline_admission_reserve`, too little of `hours` remained to start another iteration. With `iteration_finished_after_deadline`, an iteration ended after `hours` elapsed. The trainer skips its record and policy checkpoint and lists its number in the launch's `lost_iteration`. On failure this field holds the exception name. During training it is `null`. |
+| `stop_reason` | String or `null` | `iteration_limit` means the run reached `iterations`. With `deadline_admission_reserve`, too little of `hours` remained to start another iteration. With `iteration_finished_after_deadline`, an iteration ended after `hours` elapsed and before the trainer stopped it, as one does that runs without limits outside the main thread of the process. The trainer skips its record and policy checkpoint and lists its number in the launch's `lost_iteration`. With `deadline_during_iteration`, `hours` ran out during the training step of an iteration and the trainer stopped it; its number is in `lost_iteration`. With `deadline_during_start`, `hours` ran out while Ray and the sampling workers started. On failure this field holds the exception name, such as `TimeoutError` when the start outlasted `start_timeout_s` or an iteration outlasted `sample_timeout_s`. During training it is `null`. |
 | `wall_seconds` | Number | Elapsed seconds for the last launch whose end the trainer recorded. |
 | `best` | Object | Highest preferred-plan `objective` (number) among periodic checks, with its `iteration` (integer) and `checkpoint` path (string). The earliest such iteration wins a tie. |
-| `ray_runtime_directory` | String | Path to the Ray logs retained after a runtime failure. A continuation keeps this path in the failed launch's record. |
+| `ray_runtime_directory` | String | Path to the Ray logs retained after a failure or a stop by a time limit or the deadline. A continuation keeps this path in the record of that launch. |
 | `failure_statistics` | Object | When the run exceeds its failure limit, `completed` counts all finished episodes, `dropped` counts failures (both integers), and `drop_share` is the fraction that failed (number). |
 
 ### Launch records
@@ -55,7 +55,7 @@ Each entry in `launches` describes one start of training.
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `launch`, `augurl_version` | Integer, string | Launch number starting at `1`, and version of auguRL at that launch. |
-| `settings` | Object | [Launch settings](settings.md) for `iterations`, `hours`, `num_env_runners`, `sample_timeout_s`, `log_level` and, when set, `best_policy_every`; also `graphab_jar` and `java` when set. With `auto`, `num_env_runners` holds the resulting worker count. A launch recorded before version 0.5.1 holds neither `graphab_jar` nor `java`. |
+| `settings` | Object | [Launch settings](settings.md) for `iterations`, `hours`, `num_env_runners`, `sample_timeout_s`, `start_timeout_s`, `log_level` and, when set, `best_policy_every`; also `graphab_jar` and `java` when set. With `auto`, `num_env_runners` holds the resulting worker count. A launch recorded before version 0.5.1 holds neither `graphab_jar` nor `java`. A launch recorded before the key existed holds no `start_timeout_s`. |
 | `processors` | Integer | Number of processors available to the process at this launch. Absent in a launch recorded before the key existed. |
 | `submitted_yaml` | String | Name of the archived input when the trainer received a YAML file. |
 | `limit_hours`, `elapsed_hours` | Number, each | Time allowed for this launch and time recorded so far, both in hours. |
@@ -63,7 +63,10 @@ Each entry in `launches` describes one start of training.
 | `status` | String | `training`, `finished`, `failed` or `interrupted`. A continuation marks an unfinished launch as interrupted. |
 | `stop_reason` | String | Reason for stopping when the trainer recorded the end of this launch, as in the summary. |
 | `lost_iteration` | Integer or `null` | Iteration still pending when the launch stopped, if any. |
-| `ray_runtime_directory` | String | Folder retained for this launch after a Ray runtime failure. |
+| `problem_build_seconds` | Number | Seconds the launch took to prepare the case and build its problem, without the first gains. Absent in a launch that did not prepare a case. |
+| `start_limit_seconds` | Number or `null` | The limit that `start_timeout_s` set for the start of Ray and its sampling workers, in seconds, or `null` when it set none. The deadline of `hours` applies besides. Absent in a launch that did not start Ray. |
+| `ray_logs` | String | Folder in the run folder with a copy of Ray's logs, kept when an error, a time limit or the deadline stopped the launch. Files above 64 MiB are not copied; `skipped.txt` names them. |
+| `ray_runtime_directory` | String | Folder retained for this launch after a failure or a stop by a time limit or the deadline. |
 
 ## Iteration Records
 
@@ -74,6 +77,7 @@ Each `iterations/….json` records one finished iteration. The run-wide counts i
 | `iteration`, `launch` | Integer, each | Iteration number across the run and launch number that produced it. |
 | `checkpoint` | String | Path to the policy saved at this iteration. |
 | `seconds` | Number | Time in seconds for the training step and, on a periodic check, for scoring the preferred plan. |
+| `limit_seconds` | Number or `null` | The limit that `sample_timeout_s` set for the training step of the iteration, in seconds, or `null` when it set none. The deadline of `hours` applies besides. Absent in a record made before the key existed. |
 | `steps_sampled_iteration` | Integer | Steps in the worker replies received, including steps in failed episodes. |
 | `scores` | Integer | Requests to score choices with `every_step`, or complete plans with `end_only`, in those replies. |
 | `scores_by_route` | Object | Number of successful scores on each route in those replies. The Python scorer uses `reference` to score the whole raster and `reference-local` to update the previous score. Absent in a record written before the key existed. |

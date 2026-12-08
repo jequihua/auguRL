@@ -146,9 +146,15 @@ def iteration_record(result, iteration, seconds):
     reports dropped worker answers separately as a lifetime count. The case
     callback counts completed episodes across all worker incarnations.
     """
-    runners = result["env_runners"]
-    returns = runners["case_returns"]
-    count = int(returns["count"])
+    runners = result.get("env_runners") or {}
+    returns = runners.get("case_returns") or {}
+    count = returns.get("count")
+    if count is None or not math.isfinite(count):
+        raise RuntimeError(
+            f"iteration {iteration} received no episode: every sampling worker failed or was restarting "
+            "during the round"
+        )
+    count = int(count)
     if count == 0:
         raise ValueError("iteration produced no successfully scored episodes")
     scores_by_route = {

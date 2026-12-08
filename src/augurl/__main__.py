@@ -1,10 +1,15 @@
 """Train restoration policies, judge plans and compare scorers from the command line."""
 
 import argparse
+import logging
 import sys
+import traceback
 from pathlib import Path
 
 from augurl import __version__
+
+# A time limit ended the launch; the run can be continued.
+_CONTINUE_LATER = 75
 
 
 class _Parser(argparse.ArgumentParser):
@@ -59,8 +64,29 @@ def build_parser():
     return parser
 
 
+def _progress_handler():
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(logging.Formatter("%(asctime)s augurl: %(message)s", "%Y-%m-%d %H:%M:%S"))
+    return handler
+
+
 def main(argv=None):
     options = build_parser().parse_args(argv)
+    logger = logging.getLogger("augurl")
+    handler = _progress_handler()
+    level, propagate = logger.level, logger.propagate
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    try:
+        return _run(options)
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+        logger.propagate = propagate
+
+
+def _run(options):
     try:
         if options.command == "check":
             from augurl.rl.selftest import run_self_test
@@ -90,7 +116,7 @@ def main(argv=None):
                 from augurl.families.connectivity.graphab import graphab_paths
                 from augurl.rl.case_training import train_from_yaml
 
-                settings, _ = train_from_yaml(
+                settings, summary = train_from_yaml(
                     options.settings,
                     run_folder=folder,
                     continue_run=options.continue_run,
@@ -99,6 +125,9 @@ def main(argv=None):
                     require_graphab=options.require_graphab,
                 )
                 folder = settings.run_folder
+                if summary.get("iterations") == 0:
+                    print("augurl: no iteration has finished; nothing to judge", file=sys.stderr)
+                    return 0
                 graphab_jar, java = graphab_paths(settings.graphab_jar, settings.java)
             else:
                 checkpoint = options.checkpoint
@@ -112,10 +141,25 @@ def main(argv=None):
                 require_graphab=options.require_graphab,
             )
     except Exception as error:
-        message = " ".join(str(error).splitlines()).strip() or type(error).__name__
-        print(f"augurl: {message}", file=sys.stderr)
-        return 1
+        return _report(error)
     return 0
+
+
+def _report(error):
+    """Print an error for the user and return the exit status."""
+    message = " ".join(str(error).splitlines()).strip()
+    if isinstance(error, TimeoutError):
+        status = _CONTINUE_LATER
+    else:
+        status = 1
+        yaml = sys.modules.get("yaml")
+        expected = (ValueError, TypeError, RuntimeError, OSError) + ((yaml.YAMLError,) if yaml is not None else ())
+        if not isinstance(error, expected):
+            # The package raises none of these for a user's input: show where the error came from.
+            traceback.print_exception(error, file=sys.stderr)
+            message = f"{type(error).__name__}: {message}" if message else ""
+    print(f"augurl: {message or type(error).__name__}", file=sys.stderr)
+    return status
 
 
 if __name__ == "__main__":

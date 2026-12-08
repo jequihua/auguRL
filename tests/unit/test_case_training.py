@@ -290,7 +290,7 @@ if __name__ == "__main__":
         singleton_scores.append(sum(len(call.args[1].choices) == 1 for call in score.call_args_list))
         return prepared
 
-    def inspect_restored_weights(algo, settings, started, summary, policy_scorer):
+    def inspect_restored_weights(algo, settings, started, summary, policy_scorer, **options):
         if summary["iterations"]:
             checkpoint = settings.run_folder / summary["checkpoint"]
             saved = RLModule.from_checkpoint(checkpoint.as_posix()).state_dict()
@@ -299,7 +299,7 @@ if __name__ == "__main__":
             for key, tensor in saved.items():
                 assert torch.equal(tensor, restored[key]), key
             restored_iterations.append(summary["iterations"])
-        return run_iterations(algo, settings, started, summary, policy_scorer)
+        return run_iterations(algo, settings, started, summary, policy_scorer, **options)
 
     with (
         report_ray_starts(),

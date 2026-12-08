@@ -39,5 +39,17 @@ The tests `test_first_gain_process_finds_modules_where_the_caller_finds_them`,
 `test_first_gain_processes_start_outside_the_main_thread` and
 `test_first_gain_processes_use_a_work_folder_that_is_still_there` start scoring
 processes without a case.
+The tests `test_start_limit_ends_the_launch`,
+`test_iteration_limit_ends_the_launch`, `test_deadline_stops_a_stage`,
+`test_no_limit_outside_the_main_thread`,
+`test_cleanup_that_hangs_ends_the_process`,
+`test_a_sigint_from_outside_goes_to_the_handler_before`,
+`test_an_interrupt_on_its_way_lands_before_the_record`,
+`test_an_iteration_error_before_the_limit_keeps_its_message`,
+`test_an_iteration_error_survives_a_slow_scorer_close`,
+`test_a_start_error_before_the_limit_keeps_its_message` and
+`test_the_exit_timer_does_not_cut_the_copy_of_the_logs` of
+`test_run_limits.py` each take one to three seconds, because they wait
+past time limits of about one second.
 Test one behaviour per test. Use a table of cases when setup and assertions
 have the same shape.

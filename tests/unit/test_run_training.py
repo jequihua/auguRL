@@ -293,11 +293,14 @@ def test_first_launch_builds_one_config(first_launch):
 
 def test_both_launches_build_their_config(first_launch, continued):
     settings, _ = continued
-    options = settings.model_dump(include=set(TrainingSettings.model_fields))
+    options = settings.model_dump(include=set(TrainingSettings.model_fields) - {"sample_timeout_s"})
     assert first_launch.build.call_args_list == [
         call(first_launch.factory, feature_function=None, seed=42, **options),
         call(first_launch.factory, feature_function=None, seed=4139, **options),
     ]
+    first, second = first_launch.session.call_args_list
+    assert first.args[0].sample_timeout_s is None
+    assert second.args[0].sample_timeout_s is None
 
 
 FIXED_SETTINGS = [("tiles", 4), ("shape", (3, 1)), ("options", {"a": 1}), ("lr", 0.001), ("seed", 7)]

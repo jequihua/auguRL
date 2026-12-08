@@ -10,7 +10,6 @@ from typing import Annotated, Literal
 
 import yaml
 from pydantic import (
-    BeforeValidator,
     ConfigDict,
     Field,
     JsonValue,
@@ -24,7 +23,7 @@ from augurl.evaluate import EVALUATORS, Evaluator
 from augurl.families.connectivity.features import RestorationFeatures
 from augurl.families.connectivity.graphab import graphab_paths
 from augurl.families.connectivity.recipe import ConnectivityRecipe, study_recipe, training_recipe
-from augurl.io.config import SettingsLoader, TrainingSettings, _plain, _read_only, validate_sample_timeout
+from augurl.io.config import SettingsLoader, TrainingSettings, _plain, _read_only, _time_limit
 
 _BUILTIN_PRODUCERS = ("reference", "graphab")
 _PositiveCost = Annotated[float, Field(gt=0, allow_inf_nan=False)]
@@ -158,9 +157,18 @@ class CaseTrainingSettings(TrainingSettings):
     reward_scale : str
         `"initial_objective"` uses the positive empty-plan objective
         as the reward scale. `"static"` uses the problem's fixed scale.
-    sample_timeout_s : float
-        Maximum wait for a remote sampling worker, from 1 to 604800
-        seconds inclusive. The default for a case is 1800 seconds. Not used with `impala`.
+    sample_timeout_s : float or "auto"
+        Longest time the training step of one iteration may take, from 1
+        to 604800 seconds. With "auto", the default, the first iteration of
+        a run has no limit and each later one may take 900 seconds plus
+        three times the longest iteration so far. Neither runs past
+        `hours`.
+    start_timeout_s : float or "auto"
+        Longest time a launch may take to start Ray and its sampling
+        workers, from 1 to 604800 seconds. With "auto", the default, 900
+        seconds plus three times the time the launch took to build the
+        problem; where that time is not known, no limit. It does not run
+        past `hours`.
     log_level : str
         RLlib logging level. The default is `"ERROR"`.
     best_policy_every : int or None
@@ -199,11 +207,13 @@ class CaseTrainingSettings(TrainingSettings):
     iterations: int = Field(gt=0)
     best_policy_every: int | None = Field(default=None, ge=1)
     hours: float = Field(gt=0, allow_inf_nan=False)
+    start_timeout_s: Annotated[float | Literal["auto"], _time_limit("start_timeout_s")] = "auto"
     seed: int = Field(default=42, ge=0, lt=2**32)
     feature_groups: tuple[str, ...] = ("geometry", "surroundings", "plan_surroundings", "first_gain")
     max_drop_fraction: float = Field(default=0.05, ge=0, le=0.05, allow_inf_nan=False)
     reward_scale: Literal["static", "initial_objective"] = "initial_objective"
-    sample_timeout_s: Annotated[float, BeforeValidator(validate_sample_timeout)] = 1800.0
+    # A run limits the training step of each iteration and may derive the limit; RLlib's own timeout is not used.
+    sample_timeout_s: Annotated[float | Literal["auto"], _time_limit("sample_timeout_s")] = "auto"  # pyright: ignore[reportIncompatibleVariableOverride]
     graphab_jar: Path | None = None
     java: str | None = Field(default=None, min_length=1)
     require_graphab: bool = False

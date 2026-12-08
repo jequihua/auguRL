@@ -79,6 +79,17 @@ def validate_sample_timeout(value: object) -> int | float:
     return value
 
 
+def _time_limit(name: str):
+    def validate(value: object) -> object:
+        if isinstance(value, str) and value == "auto":
+            return value
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= 604_800:
+            raise ValueError(f"{name} must be auto or a number of seconds from 1 to 604800 inclusive")
+        return value
+
+    return BeforeValidator(validate)
+
+
 def _refuse(*args: object, **kwargs: object) -> NoReturn:
     raise TypeError("validated settings cannot be changed; build new settings instead")
 
@@ -256,8 +267,18 @@ class RunSettings(TrainingSettings):
     reward_scale : str
         `"static"` uses the problem's fixed reward scale.
         `"initial_objective"` uses the positive empty-plan objective.
-    sample_timeout_s : float
-        Maximum wait for remote sampling, from 1 to 604800 seconds. Not used with `impala`.
+    sample_timeout_s : float or "auto"
+        Longest time the training step of one iteration may take, from 1
+        to 604800 seconds. With "auto", the default, the first iteration of
+        a run has no limit and each later one may take 900 seconds plus
+        three times the longest iteration so far. Neither runs past
+        `hours`.
+    start_timeout_s : float or "auto"
+        Longest time a launch may take to start Ray and its sampling
+        workers, from 1 to 604800 seconds. With "auto", the default, 900
+        seconds plus three times the time the launch took to build the
+        problem; where that time is not known, no limit. It does not run
+        past `hours`.
     log_level : str
         RLlib logging level, `"ERROR"` by default.
     run_folder : Path
@@ -280,6 +301,10 @@ class RunSettings(TrainingSettings):
     hours: float = Field(gt=0, allow_inf_nan=False)
     seed: int = Field(default=42, ge=0, lt=2**32)
     best_policy_every: int | None = Field(default=None, ge=1)
+
+    # A run limits the training step of each iteration and may derive the limit; RLlib's own timeout is not used.
+    sample_timeout_s: Annotated[float | Literal["auto"], _time_limit("sample_timeout_s")] = "auto"  # pyright: ignore[reportIncompatibleVariableOverride]
+    start_timeout_s: Annotated[float | Literal["auto"], _time_limit("start_timeout_s")] = "auto"
 
     @field_validator("run_folder", mode="before")
     @classmethod

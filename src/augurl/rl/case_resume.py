@@ -11,7 +11,15 @@ from augurl import __version__
 from augurl.io import config
 from augurl.io.runlog import write_json
 
-_LAUNCH_SETTINGS = {"iterations", "hours", "num_env_runners", "sample_timeout_s", "log_level", "best_policy_every"}
+_LAUNCH_SETTINGS = {
+    "iterations",
+    "hours",
+    "num_env_runners",
+    "sample_timeout_s",
+    "start_timeout_s",
+    "log_level",
+    "best_policy_every",
+}
 _MACHINE_SETTINGS = {"graphab_jar", "java"}
 
 

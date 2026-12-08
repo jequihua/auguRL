@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from time import perf_counter
 
 from .case_features import prepare_case
 from .case_judging import preferred_plan_scorer
@@ -69,8 +70,10 @@ def train_case(settings: CaseTrainingSettings | str | Path, *, continue_run: boo
     the system temporary directory on Windows. After success the runtime
     removes it as far as the operating system permits. On Windows a later
     launch removes what remains after a successful training process exits.
-    On a runtime failure, `ray_runtime_directory` in `summary.json` and the
-    failed launch record names the retained directory.
+    When a launch fails, or a time limit or the deadline of `hours` stops it,
+    `ray_runtime_directory` in `summary.json` and in the launch record
+    names the retained directory, and the launch's `ray_logs` names the
+    copy of Ray's logs in the run folder.
 
     Parameters
     ----------
@@ -107,6 +110,11 @@ def _first_gain_counts(folder):
     return record.get("scores", 0), record.get("processes", 0)
 
 
+def _first_gain_seconds(folder):
+    gains = folder / "first_gains.json"
+    return json.loads(gains.read_bytes()).get("seconds", 0.0) if gains.is_file() else 0.0
+
+
 def _restore_score_counts(folder, summary):
     """Recover missing totals using only iterations committed in the summary."""
     first, _ = _first_gain_counts(folder)
@@ -126,7 +134,14 @@ def _restore_score_counts(folder, summary):
 
 def _prepare(settings, continuing, summary):
     reuse_gains = continuing and (settings.run_folder / "first_gains.json").is_file()
+    started = perf_counter()
     prepared = prepare_case(settings, reuse_gains=reuse_gains)
+    built = perf_counter() - started
+    if not reuse_gains:
+        # The preparation also scored the first gains; their record holds the time they took.
+        built -= _first_gain_seconds(settings.run_folder)
+    if summary.get("launches"):
+        summary["launches"][-1]["problem_build_seconds"] = max(built, 0.0)
     empty_scores = 1
     if not reuse_gains or summary["iterations"] == 0:
         # A first launch can stop after publishing the gains but before updating its summary.

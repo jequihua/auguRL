@@ -78,7 +78,9 @@ def test_legacy_yaml_and_effective_json_keep_the_python_training_recipe(tmp_path
 
     submitted = CaseTrainingSettings.from_yaml(path)
     effective = CaseTrainingSettings.model_validate(json.loads((run / "settings.json").read_bytes()))
-    assert submitted == effective
+    assert submitted.model_dump(exclude={"sample_timeout_s"}) == effective.model_dump(exclude={"sample_timeout_s"})
+    assert submitted.sample_timeout_s == "auto"
+    assert effective.sample_timeout_s == 1800.0
     assert submitted.producer == "reference"
     assert submitted.producer_options == {}
     producer = build_case_producer(submitted)

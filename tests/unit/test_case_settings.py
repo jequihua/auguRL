@@ -19,8 +19,9 @@ def required(tmp_path):
 def test_case_training_defaults(required):
     settings = CaseTrainingSettings(**required)
     ppo = TrainingSettings().model_dump()
-    ppo.update(reward_scale="initial_objective", sample_timeout_s=1800.0)
+    ppo.update(reward_scale="initial_objective", sample_timeout_s="auto")
     assert settings.model_dump(include=set(ppo)) == ppo
+    assert settings.start_timeout_s == "auto"
     assert settings.seed == 42
     assert settings.best_policy_every is None
     assert CaseTrainingSettings(**required, best_policy_every=None).best_policy_every is None

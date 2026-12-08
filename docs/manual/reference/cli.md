@@ -3,8 +3,14 @@
 ## Program Options and Exit Codes
 
 `python -m augurl` exits with code `0` on success, `1` if the command
-fails while running and `2` if the parser rejects the arguments. It
-prints errors to standard error on one line beginning with `augurl:`.
+fails while running, `2` if the parser rejects the arguments and `75` if
+a timeout ended the command, as when a launch of `train` outlasts a time
+limit, `start_timeout_s` or `sample_timeout_s`; continue such a run with
+`--continue`.
+Errors go to standard error on one line beginning with `augurl:`. For an
+error that the package does not raise for a user's input, such as
+`KeyError`, Python's traceback comes first and the line names the type
+of the error.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -14,6 +20,8 @@ prints errors to standard error on one line beginning with `augurl:`.
 ## `train`
 
 Train a restoration policy, then judge its last saved checkpoint.
+While it trains, it prints a line with the time for each stage on standard
+error. When no iteration has finished, it skips judging and says so.
 
 ```text
 usage: python -m augurl train [-h] [--run-folder RUN_FOLDER] [--continue]
