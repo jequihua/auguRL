@@ -4,6 +4,24 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.8.0
+
+9 December 2026.
+
+- **Full scores on large grids.** When each source reaches only a small
+  part of the grid, the Python scorer computes a full score faster.
+  Scores can differ from 0.7.0 in the last digits.
+- **Updates after one choice.** With pixel patches and a cutoff above zero,
+  the Python scorer can update just the affected habitat cells' shares
+  of the score. After one more choice, the update matches a full score
+  to the last digit.
+  `scores_by_route` counts more updates as `reference-local`.
+- **Reusing the empty-plan score.** The built-in Python scorer saves the
+  score in `empty_reading.json` and, with a cutoff above zero, each
+  habitat cell's share in `empty_reading.npy`. Sampling workers, later
+  launches and judging read the saved score when the package version,
+  scorer settings and case rasters match.
+
 ## 0.7.0
 
 8 December 2026.

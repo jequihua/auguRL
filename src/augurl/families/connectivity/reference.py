@@ -28,8 +28,9 @@ FixedGraph, for many capacity vectors on one landscape, lives in fixed_graph.py.
 Cutoff
     With min_probability > 0, pairs whose probability exp(-alpha * d) is below it count as zero.
     N is then too low by at most min_probability * (total capacity)**2. Full pixel scores can crop
-    the search by the lowest resistance. Full block scores search the whole grid because travel
-    inside a patch is free. A block update finds the affected sources by cost on both patch graphs.
+    the search by the lowest resistance, which free travel inside a patch rules out for block scores.
+    On a graph above CROP_MIN_CELLS cells, each square of sources is searched among the cells within
+    the cutoff's cost of it. A block update finds the affected sources by cost on both patch graphs.
     With min_probability = 0 the result is exact.
 
 Inputs are plain arrays of one shape: capacity (>= 0, e.g. habitat area per cell in m2, 0 where there
@@ -475,36 +476,140 @@ def grid_graph(res, patches=None):
     ).tocsr()
 
 
-def _target_sums(graph, sources, targets, weights, alpha, limit):
-    """Yield batches of target-weighted sums, searching from each ordered pair's source."""
-    step = max(1, DISTANCE_BLOCK_SIZE // graph.shape[0])
-    for start in range(0, len(sources), step):
-        batch = slice(start, start + step)
-        distances = dijkstra(graph, directed=False, indices=sources[batch], limit=limit)[:, targets]
-        yield batch, np.exp(-alpha * distances) @ weights
+SOURCE_TILE = 32
+"""Side in cells of the square of sources whose searches share one cropped graph."""
+CROP_MIN_CELLS = 16_384
+"""Up to this many cells, searching the whole graph costs less than cropping it for each tile."""
+
+
+def _row_sums(distances, weights, alpha):
+    """For each row, sum weights * exp(-alpha * d) over its finite entries only, in column order.
+
+    A source reaches the same targets at the same distances in any subgraph that holds its reach, so the
+    values of its row, and therefore its sum, are the same on every route.
+    """
+    reached = np.isfinite(distances)
+    counts = reached.sum(axis=1)
+    values = np.exp(-alpha * distances[reached]) * np.broadcast_to(weights, distances.shape)[reached]
+    sums = np.zeros(len(distances))
+    filled = counts > 0
+    if filled.any():
+        starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
+        sums[filled] = np.add.reduceat(values, starts[filled])
+    return sums
+
+
+def _target_sums(graph, sources, target_weights, alpha, limit, shape, cells=None):
+    """Yield (positions, sums): for each source, sum_j target_weights[j] * exp(-alpha * d(source, j)).
+
+    Sources are grouped by tiles of the grid. One search from all sources of a tile, with the
+    locating limit, finds every cell within `limit` of one of them; a path of cost <= limit from
+    any of them runs only through such cells. The sources of the tile are then searched in the
+    subgraph of those cells alone, so a search no longer pays for the whole grid.
+    `positions` index into `sources`. Sources and target weights use flat indices of the grid; with
+    `cells` (sorted flat indices), `graph` is the subgraph of those cells, which must hold every
+    path of cost <= limit from each source.
+    """
+    if not len(sources):
+        return
+    h, w = shape
+    locate = influence_limit(limit, h * w)
+    rows, cols = np.divmod(sources, w)
+    tile_of = (rows // SOURCE_TILE) * ((w + SOURCE_TILE - 1) // SOURCE_TILE) + cols // SOURCE_TILE
+    order = np.argsort(tile_of, kind="stable")
+    bounds = np.flatnonzero(np.diff(tile_of[order])) + 1
+    whole = graph.shape[0] <= CROP_MIN_CELLS
+    for positions in [np.arange(len(sources))] if whole else np.split(order, bounds):
+        tile_sources = sources[positions] if cells is None else np.searchsorted(cells, sources[positions])
+        if whole:
+            tile_cells, sub = np.arange(graph.shape[0]), graph
+        else:
+            near = np.isfinite(dijkstra(graph, directed=False, indices=tile_sources, limit=locate, min_only=True))
+            tile_cells = np.flatnonzero(near)
+            sub = graph[tile_cells][:, tile_cells]
+        local_sources = np.searchsorted(tile_cells, tile_sources)
+        weights = target_weights[tile_cells if cells is None else cells[tile_cells]]
+        local_targets = np.flatnonzero(weights > 0)
+        weights = weights[local_targets]
+        step = max(1, DISTANCE_BLOCK_SIZE // len(tile_cells))
+        for start in range(0, len(positions), step):
+            batch = slice(start, start + step)
+            distances = dijkstra(sub, directed=False, indices=local_sources[batch], limit=limit)[:, local_targets]
+            yield positions[batch], _row_sums(distances, weights, alpha)
 
 
 def _source_terms(graph, cap, sources, alpha, limit):
     """Each requested source's contribution to N, in source order."""
-    targets = np.flatnonzero(cap)
     terms = np.empty(len(sources))
-    for batch, sums in _target_sums(graph, sources, targets, cap.flat[targets], alpha, limit):
-        terms[batch] = cap.flat[sources[batch]] * sums
+    weights = cap.ravel()
+    for positions, sums in _target_sums(graph, np.asarray(sources), weights, alpha, limit, cap.shape):
+        terms[positions] = cap.flat[sources[positions]] * sums
     return terms
 
 
 def _pair_sum(res, cap_sources, cap_targets, alpha, limit, patches=None):
     """sum_i cap_sources[i] * sum_j cap_targets[j] * exp(-alpha * d(i, j)) within one window."""
     sources = np.flatnonzero(cap_sources.ravel() > 0)
-    targets = np.flatnonzero(cap_targets.ravel() > 0)
-    if not len(sources) or not len(targets):
+    if not len(sources) or not (cap_targets > 0).any():
         return 0.0
-    a_s, a_t = cap_sources.ravel()[sources], cap_targets.ravel()[targets]
     graph = grid_graph(res, patches)
-    total = 0.0
-    for batch, sums in _target_sums(graph, sources, targets, a_t, alpha, limit):
-        total += float(a_s[batch] @ sums)
-    return total
+    a_s = cap_sources.ravel()
+    terms = np.empty(len(sources))
+    for positions, sums in _target_sums(graph, sources, cap_targets.ravel(), alpha, limit, res.shape):
+        terms[positions] = a_s[sources[positions]] * sums
+    return math.fsum(terms)
+
+
+def pixel_terms(cap, res, alpha, limit):
+    """Each positive-capacity cell's contribution to N on pixel patches, in flat order."""
+    return _source_terms(grid_graph(res), cap, np.flatnonzero(cap), alpha, limit)
+
+
+def updated_pixel_terms(cap_b, res_b, cap_a, res_a, alpha, reach, previous_terms):
+    """Terms of `after`: rows of sources out of reach of every change are kept, the others searched once.
+
+    A source's contribution changes only through a pair within reach whose capacity or path changed,
+    which puts the source within reach of a changed cell on the grid before or after.
+    """
+    seeds = np.flatnonzero(changed_cells(cap_b, res_b, cap_a, res_a))
+    old_terms = np.frombuffer(previous_terms, dtype=np.float64)
+    if not len(seeds):
+        return old_terms
+    limit = influence_limit(reach, cap_a.size)
+    graph_a = grid_graph(res_a)
+    raised = (cap_a < cap_b) | (res_a > res_b) | (np.isnan(res_a) & ~np.isnan(res_b))
+    if raised.any():
+        near = np.zeros(cap_a.size, bool)
+        for graph in (grid_graph(res_b), graph_a):
+            near |= np.isfinite(dijkstra(graph, directed=False, indices=seeds, limit=limit, min_only=True))
+        region = None
+    else:
+        # Nothing got farther or lighter, so no distance grew: what was within reach of a change before is
+        # within reach after. One search with twice the reach finds the affected sources and every cell
+        # within reach of them.
+        found = dijkstra(
+            graph_a, directed=False, indices=seeds, limit=influence_limit(2 * reach, cap_a.size), min_only=True
+        )
+        near = np.isfinite(found) & (found <= limit)
+        region = np.flatnonzero(np.isfinite(found))
+    sources = np.flatnonzero(cap_a)
+    affected = near[sources]
+    terms = np.empty(len(sources))
+    # Outside `near` a cell's capacity is unchanged, so it is a source before exactly when after.
+    terms[~affected] = old_terms[~near[np.flatnonzero(cap_b)]]
+    chosen = sources[affected]
+    if len(chosen):
+        # Search only the region within reach of the affected sources, not the whole grid, tile by tile.
+        if region is None:
+            region = np.flatnonzero(
+                np.isfinite(dijkstra(graph_a, directed=False, indices=chosen, limit=limit, min_only=True))
+            )
+        found = np.empty(len(chosen))
+        subgraph = graph_a[region][:, region]
+        for positions, sums in _target_sums(subgraph, chosen, cap_a.ravel(), alpha, reach, cap_a.shape, region):
+            found[positions] = cap_a.flat[chosen[positions]] * sums
+        terms[affected] = found
+    return terms
 
 
 def reach_in_cells(reach, *resistances):

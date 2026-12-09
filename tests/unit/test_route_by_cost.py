@@ -132,9 +132,9 @@ def test_raster_bound_selects_cost_window(monkeypatch):
 
 
 def test_zero_cutoff_uses_full_score_without_searching(monkeypatch):
-    window = Mock(wraps=adapter.change_window)
+    window = Mock(wraps=reference.change_window)
     by_cost = Mock(wraps=reference._window_by_cost)
-    monkeypatch.setattr(adapter, "change_window", window)
+    monkeypatch.setattr(reference, "change_window", window)
     monkeypatch.setattr(reference, "_window_by_cost", by_cost)
     with closing(_problem([[1, 0, 1]], [[1, 2, 1]], [1], 3, 0)) as problem:
         previous = problem.initial_score
@@ -144,14 +144,16 @@ def test_zero_cutoff_uses_full_score_without_searching(monkeypatch):
     by_cost.assert_not_called()
 
 
-def test_window_containing_all_sources_uses_full_score(monkeypatch):
-    window = Mock(wraps=adapter.change_window)
-    monkeypatch.setattr(adapter, "change_window", window)
+def test_update_reaching_every_source_equals_full_score(monkeypatch):
+    terms = Mock(wraps=adapter.updated_pixel_terms)
+    monkeypatch.setattr(adapter, "updated_pixel_terms", terms)
     with closing(_problem([[1, 0, 1]], [[1, 2, 1]], [1], 3, 0.001)) as problem:
         previous = problem.initial_score
         plan = problem.apply(previous.plan, ("restore", 1))
-        assert problem.score(plan, previous=previous).indicators.route == "reference"
-    window.assert_called_once()
+        updated = problem.score(plan, previous=previous)
+        assert updated.indicators.route == "reference-local"
+        assert updated.indicators.values == problem.score(plan, use_cache=False).indicators.values
+    terms.assert_called_once()
 
 
 def _removal_problem(capacity, distance):
@@ -173,16 +175,16 @@ def _removal_problem(capacity, distance):
 def test_removing_dominant_capacity_preserves_remaining_score(distance, monkeypatch):
     capacity = np.zeros((1, 9))
     capacity[0, [0, 4, 8]] = [1, 2.0**-30, 2.0**-30]
-    local_change = Mock(wraps=adapter.connectivity_change_in_window)
-    monkeypatch.setattr(adapter, "connectivity_change_in_window", local_change)
+    terms = Mock(wraps=adapter.updated_pixel_terms)
+    monkeypatch.setattr(adapter, "updated_pixel_terms", terms)
     with closing(_removal_problem(capacity, distance)) as problem:
         previous = problem.initial_score
         assert previous.indicators.values["N"] == 1
         plan = problem.apply(previous.plan, ("set_layers", 0))
         updated = problem.score(plan, previous=previous)
         full = problem.score(plan, use_cache=False)
-        local_change.assert_called_once()
-        assert updated.indicators.route == "reference"
+        terms.assert_called_once()
+        assert updated.indicators.route == "reference-local"
         assert updated.indicators.values["N"] == 2.0**-59
         for name in ("N", "PC", "EC"):
             assert updated.indicators.values[name] == full.indicators.values[name]
@@ -198,7 +200,7 @@ def test_successive_capacity_removals_match_fresh_scores(distance):
             plan = problem.apply(previous.plan, ("set_layers", 4 * step))
             updated = problem.score(plan, previous=previous)
             full = problem.score(plan, use_cache=False)
-            assert updated.indicators.route == "reference"
+            assert updated.indicators.route == "reference-local"
             for name in ("N", "PC", "EC"):
                 assert updated.indicators.values[name] == full.indicators.values[name], (step, name)
             previous = updated

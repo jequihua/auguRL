@@ -119,6 +119,8 @@ RUN_KEYS = [
 RUN_NAMES = [
     ".training.lock",
     "checkpoints",
+    "empty_reading.json",
+    "empty_reading.npy",
     "first_gains.json",
     "footprints",
     "iterations",

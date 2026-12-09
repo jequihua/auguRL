@@ -1,5 +1,7 @@
 """Prepare the singleton gains for all environments in a case-folder run."""
 
+import hashlib
+import io
 import json
 import math
 import os
@@ -16,6 +18,10 @@ from functools import partial
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
+
+from augurl import __version__
+from augurl.families.connectivity.adapter import ReferenceEvaluator
 from augurl.families.connectivity.features import RestorationFeatures
 from augurl.families.connectivity.graphab import graphab_paths
 from augurl.io import config, load_problem
@@ -66,7 +72,60 @@ class _CaseFeatures:
         return self._features(problem, score)
 
 
-def _load_training_problem(settings, cache_dir=None, identity=None):
+_EMPTY_READING = "empty_reading.json"
+_EMPTY_TERMS = "empty_reading.npy"
+
+
+def _record_sha256(record):
+    """Identify a record by all that it holds."""
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
+
+def _save_empty_reading(run_folder, problem):
+    """Keep the Python scorer's reading of the empty plan for every later build of the run."""
+    scorer = problem.evaluator
+    # A class derived from the Python scorer may change what it returns, so only the scorer itself is saved.
+    if type(scorer) is not ReferenceEvaluator:
+        return
+    initial = problem.initial_score
+    record, terms = scorer._reading_record(initial.state, initial.indicators)
+    record.update(version=__version__, terms=terms is not None)
+    if terms is not None:
+        saved = io.BytesIO()
+        np.save(saved, terms, allow_pickle=False)
+        record.update(terms_sha256=hashlib.sha256(saved.getvalue()).hexdigest())
+        temporary = run_folder / (_EMPTY_TERMS + ".tmp")
+        temporary.write_bytes(saved.getvalue())
+        temporary.replace(run_folder / _EMPTY_TERMS)
+    # The checksum is taken of the record as a later build reads it from the file.
+    record = json.loads(json.dumps(record, allow_nan=False))
+    record["sha256"] = _record_sha256(record)
+    write_json(run_folder / _EMPTY_READING, record)
+
+
+def _remember_empty_reading(run_folder, scorer):
+    """Give the scorer the run's saved reading of the empty plan if this version saved it with this recipe."""
+    if type(scorer) is not ReferenceEvaluator:
+        return
+    try:
+        record = json.loads((run_folder / _EMPTY_READING).read_bytes())
+        if record.pop("sha256") != _record_sha256(record):
+            return
+        if record["version"] != __version__ or record["scorer"] != json.loads(json.dumps(dict(scorer.settings))):
+            return
+        terms = None
+        if record["terms"]:
+            saved = (run_folder / _EMPTY_TERMS).read_bytes()
+            if hashlib.sha256(saved).hexdigest() != record["terms_sha256"]:
+                return
+            terms = np.load(io.BytesIO(saved), allow_pickle=False)
+        scorer._remember(record, terms)
+    except Exception:
+        # The record only spares a score. If its files cannot be read or are not as saved, the scorer computes.
+        return
+
+
+def _load_training_problem(settings, run_folder=None, identity=None):
     if settings.producer == "graphab":
         jar, command = graphab_paths(settings.graphab_jar, settings.java)
         missing = []
@@ -80,6 +139,10 @@ def _load_training_problem(settings, cache_dir=None, identity=None):
             raise ValueError("the Graphab training scorer needs its tools: " + ", ".join(missing))
     producer = build_case_producer(settings)
     try:
+        cache_dir = None
+        if run_folder is not None:
+            _remember_empty_reading(run_folder, producer)
+            cache_dir = run_folder / "footprints"
         return load_problem(
             settings.case_folder, settings.budget, producer=producer, cache_dir=cache_dir, case_identity=identity
         )
@@ -90,7 +153,7 @@ def _load_training_problem(settings, cache_dir=None, identity=None):
 
 def case_problem_factory(settings, run_folder, identity=None):
     """Rebuild the configured producer in the process that owns the problem."""
-    return partial(_load_training_problem, settings, run_folder / "footprints", identity)
+    return partial(_load_training_problem, settings, run_folder, identity)
 
 
 def load_case_features(run_folder, groups):
@@ -247,11 +310,13 @@ def prepare_case(settings, *, reuse_gains=False):
         if features.identity is None:
             raise ValueError("first_gains.json lacks the case identity needed to continue training")
         factory = case_problem_factory(settings, run_folder, features.identity)
-        with closing(factory()):
+        with closing(factory()) as problem:
+            _save_empty_reading(run_folder, problem)
             return factory, features
     identity = CaseIdentity()
     factory = case_problem_factory(settings, run_folder, identity)
     with closing(factory()) as problem:
+        _save_empty_reading(run_folder, problem)
         initial = problem.initial_score
         if initial.objective == 0:
             if settings.reward_scale == "initial_objective":

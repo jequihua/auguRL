@@ -98,15 +98,16 @@ These three functions build recipes with pixel patches.
 | [`study_recipe`][augurl.families.connectivity.study_recipe] | Score in Graphab with planar links between neighbouring patches. Link cost is limited to 300 cost units, and the graph retains links up to the dispersal distance. |
 | [`agreement_recipe`][augurl.families.connectivity.agreement_recipe] | Compare the two scorers on all pairs, with neither a cost limit nor a probability cutoff. |
 
-The Python scorer can update a plan's score after one more choice. With pixel
-patches and a cutoff above zero, the update searches only the cells within the
-cutoff's travel cost of the change, so high resistance around a site keeps the
-search small even with a long dispersal distance. It scores the whole raster when those
-cells hold about half the raster's habitat or more, or whenever the cutoff
-is zero. With pixel patches, it also scores the whole raster after a choice
-that lowers the score. Graphab starts a new measurement for each plan
-and requires Java. Its scores can be compared with results from studies that
-use the same recipe.
+The Python scorer can update a plan's score after one more choice.
+With pixel patches and a cutoff above zero, it keeps each habitat
+cell's share of the score and recomputes only the shares of cells
+within the cutoff's travel cost of the change, so high resistance
+around a site keeps the update small even with a long dispersal
+distance. The update gives the same score as scoring the whole
+raster, to the last digit. With a cutoff of zero, the scorer scores
+the whole raster after each choice. Graphab starts a new measurement
+for each plan and requires Java. Its scores can be compared with
+results from studies that use the same recipe.
 
 For a case with the same patches and dispersal settings, the four settings
 below determine whether the two scorers compute the same quantity.

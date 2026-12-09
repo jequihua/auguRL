@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from time import perf_counter
 from typing import TYPE_CHECKING, ClassVar
@@ -21,15 +22,14 @@ from .reference import (
     block_inputs,
     block_patches,
     block_terms,
-    change_window,
-    changed_cells,
     check_capacity_resistance,
     connectivity,
-    connectivity_change_in_window,
     grid_graph,
     influence_limit,
+    pixel_terms,
     reach_in_cells,
     updated_block_terms,
+    updated_pixel_terms,
 )
 from .signals import CONNECTIVITY_SIGNALS
 
@@ -69,9 +69,22 @@ def _values_from_numerator(numerator, domain_area):
     return {"PC": numerator / domain_area**2, "EC": math.sqrt(numerator), "N": numerator}
 
 
+def _inputs_digest(state):
+    """Identify what a score reads from a state: its cell size, capacity, resistance and habitat."""
+    digest = hashlib.sha256(repr(float(state.cell_size)).encode())
+    for layer in (cell_capacity(state), state.layers["resistance"], state.layers["habitat"]):
+        array = np.ascontiguousarray(layer)
+        digest.update(repr((array.shape, array.dtype.str)).encode())
+        digest.update(array.tobytes())
+    return digest.hexdigest()
+
+
+_READING_FIELDS = ("values", "units", "domain_area", "route", "settings", "recipe", "error_bounds")
+
+
 @dataclass(frozen=True)
 class _BlockIndicators(Indicators):
-    """Native cutoff-block reading with immutable row contributions in positive-capacity cell order."""
+    """Native cutoff reading with immutable row contributions in positive-capacity cell order."""
 
     _source_terms: bytes = field(kw_only=True, repr=False, compare=False)
 
@@ -100,6 +113,7 @@ class ReferenceEvaluator:
     """
 
     recipe: ConnectivityRecipe
+    _known: ClassVar[tuple[str, Indicators] | None] = None
     name = "reference"
     provides = CONNECTIVITY_SIGNALS
     required_layers: ClassVar[tuple[str, ...]] = CONNECTIVITY_LAYERS
@@ -164,6 +178,11 @@ class ReferenceEvaluator:
         Indicators
             PC, EC and the numerator N, with the recipe and cutoff error bounds.
         """
+        if self._known is not None:
+            started = perf_counter()
+            digest, reading = self._known
+            if digest == _inputs_digest(state):
+                return replace(reading, seconds=perf_counter() - started)
         capacity = cell_capacity(state)
         if self.recipe.block_size is not None and self.min_probability:
             started = perf_counter()
@@ -176,6 +195,19 @@ class ReferenceEvaluator:
             return self._indicators(
                 cap,
                 _values_from_numerator(float(terms.sum()), area),
+                area,
+                perf_counter() - started,
+                self.name,
+                terms,
+            )
+        if self.recipe.block_size is None and self.min_probability:
+            started = perf_counter()
+            cap, res = check_capacity_resistance(capacity, state.layers["resistance"])
+            terms = pixel_terms(cap, res, self.kernel.alpha, self.kernel.reach(self.min_probability))
+            area = state.domain_area
+            return self._indicators(
+                cap,
+                _values_from_numerator(math.fsum(terms), area),
                 area,
                 perf_counter() - started,
                 self.name,
@@ -207,8 +239,8 @@ class ReferenceEvaluator:
         before : RenderedState
             State measured to obtain `previous`.
         previous : Indicators
-            Reading for `before` under this scorer's recipe. For block patches
-            a reading without the stored per-source contributions requires a full score.
+            Reading for `before` under this scorer's recipe. With a cutoff, a reading without
+            the stored per-source contributions requires a full score.
         after : RenderedState
             Updated state on the same grid with the same cell size.
 
@@ -256,11 +288,11 @@ class ReferenceEvaluator:
             if terms is None:
                 return self.evaluate(after)
             numerator = float(terms.sum())
+        elif isinstance(previous, _BlockIndicators) and self.min_probability:
+            terms = updated_pixel_terms(cap_b, res_b, cap_a, res_a, self.kernel.alpha, reach, previous._source_terms)
+            numerator = math.fsum(terms)
         else:
-            change = self._pixel_change(cap_b, res_b, cap_a, res_a, reach)
-            if change is None or change < 0:
-                return self.evaluate(after)
-            numerator = previous.values["N"] + change
+            return self.evaluate(after)
         return self._indicators(
             cap_a,
             _values_from_numerator(numerator, after.domain_area),
@@ -268,25 +300,6 @@ class ReferenceEvaluator:
             perf_counter() - started,
             "reference-local",
             terms,
-        )
-
-    def _pixel_change(self, cap_b, res_b, cap_a, res_a, reach):
-        """Use the pixel window when cheaper than a full score."""
-        if not (cap_a > 0).any():
-            return None
-        if math.isinf(reach):
-            return None
-        changed = changed_cells(cap_b, res_b, cap_a, res_a)
-        if not changed.any():
-            return 0.0
-        cells = reach_in_cells(reach, res_b, res_a)
-        window = change_window(changed, res_b, res_a, reach, cells)
-        win, near = window
-        local_sources = np.count_nonzero(near & (cap_b[win] > 0)) + np.count_nonzero(near & (cap_a[win] > 0))
-        if local_sources >= np.count_nonzero(cap_a):
-            return None
-        return connectivity_change_in_window(
-            cap_b, res_b, cap_a, res_a, self.kernel, min_probability=self.min_probability, window=window
         )
 
     def affected_actions(self, problem, chosen, remaining):
@@ -364,6 +377,24 @@ class ReferenceEvaluator:
             if np.isfinite(distances[local]).any():
                 affected.append(action)
         return tuple(affected)
+
+    def _reading_record(self, state, reading):
+        """A plain record of `reading` of `state`, and its row terms or None, for `_remember` elsewhere."""
+        record = {name: getattr(reading, name) for name in _READING_FIELDS}
+        record = {name: dict(value) if hasattr(value, "keys") else value for name, value in record.items()}
+        record.update(scorer=dict(self.settings), digest=_inputs_digest(state))
+        terms = getattr(reading, "_source_terms", None)
+        return record, None if terms is None else np.frombuffer(terms, dtype=np.float64)
+
+    def _remember(self, record, terms):
+        """Answer `evaluate` from `record`, made by `_reading_record`, for a state with the record's digest."""
+        fields = {name: record[name] for name in _READING_FIELDS}
+        if terms is None:
+            reading = Indicators(**fields, seconds=0.0)
+        else:
+            source_terms = np.ascontiguousarray(terms, dtype=np.float64).tobytes()
+            reading = _BlockIndicators(**fields, seconds=0.0, _source_terms=source_terms)
+        object.__setattr__(self, "_known", (record["digest"], reading))
 
     def _indicators(self, capacity, values, domain_area, seconds, route, terms=None):
         reading = Indicators if terms is None else partial(_BlockIndicators, _source_terms=terms.tobytes())

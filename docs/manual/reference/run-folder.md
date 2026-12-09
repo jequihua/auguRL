@@ -12,6 +12,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `submitted.yaml`, `submitted-….yaml` | YAML files | Exact input when a launch takes a YAML file. Continuations add the launch and attempt numbers to the name. |
 | `.training.lock` | Lock file | Allows one trainer at a time to write to the folder. The file stays between launches. |
 | `footprints/` | Folder | Cached cells and fractions covered by each candidate polygon, in `footprints-v1-….npz`. |
+| `empty_reading.json`, `empty_reading.npy` | JSON object, NumPy array | The Python scorer's reading of the empty plan and, with a cutoff, each habitat cell's share of it. Each launch saves them when it prepares the case. The sampling workers, judging and later launches use them in place of a new score when the package version, the scorer's recipe and the case's rasters are the same. |
 | `first_gains.json` | JSON object | Identity of the case and, when `feature_groups` includes `first_gain`, the gains from restoring each candidate on its own. |
 | `iterations/` | Folder | One numbered record, `iterations/….json`, per finished iteration. |
 | `checkpoints/` | Folder | Saved policies in `iteration_…/` folders. A retry can use `iteration_…_launch_…/`. |

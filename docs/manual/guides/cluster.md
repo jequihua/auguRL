@@ -127,6 +127,10 @@ sbatch examples/cluster/slurm_job.sh --continue
 The [launch settings](../reference/settings.md#the-launch) give you two limits.
 The default `start_timeout_s: auto` allows 900 seconds plus three times
 the measured problem build time for Ray and its sampling workers to start.
+With the Python scorer, the launch that starts a run scores the empty
+plan and saves the score in the run folder. While the package version
+stays the same, its sampling workers, judging and later launches read
+it from there.
 The default `sample_timeout_s: auto` leaves the first iteration without
 a sampling limit, then allows 900 seconds plus three times the longest
 iteration so far for one training step. The deadline set by `hours`

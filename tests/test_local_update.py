@@ -1,6 +1,5 @@
 """One-choice updates use the common API and retain full-score semantics."""
 
-import math
 import random
 from dataclasses import replace
 from types import SimpleNamespace
@@ -74,27 +73,23 @@ def _assert_same_score(actual, expected):
     assert actual.state.balances == expected.state.balances
 
 
-def test_reach_selects_full_or_local_before_any_pair_sums(monkeypatch):
+def test_cutoff_updates_keep_terms_whatever_the_reach(monkeypatch):
     calls = []
-    native_full, native_local = adapter.connectivity, adapter.connectivity_change_in_window
+    native_full, native_terms = adapter.connectivity, adapter.updated_pixel_terms
 
     def full(*args, **kwargs):
         calls.append("full")
         return native_full(*args, **kwargs)
 
-    def local(*args, **kwargs):
-        calls.append("local")
-        return native_local(*args, **kwargs)
+    def terms(*args, **kwargs):
+        calls.append("terms")
+        return native_terms(*args, **kwargs)
 
     monkeypatch.setattr(adapter, "connectivity", full)
-    monkeypatch.setattr(adapter, "connectivity_change_in_window", local)
+    monkeypatch.setattr(adapter, "updated_pixel_terms", terms)
     habitat = np.zeros((2, 21))
     habitat[0, [0, 10, 20]] = 1
-    for distance, matrix, route, calculation in (
-        (2, 20, "reference-local", "local"),
-        (10, 20, "reference-local", "local"),
-        (2, 1, "reference", "full"),
-    ):
+    for distance, matrix in ((2, 20), (10, 20), (2, 1)):
         landscape = connectivity_landscape(habitat, np.where(habitat, 1, matrix), 1)
         problem = Problem(
             landscape,
@@ -107,9 +102,9 @@ def test_reach_selects_full_or_local_before_any_pair_sums(monkeypatch):
             calls.clear()
             plan = Plan({("restore", 5)})
             updated = problem.score(plan, previous=problem.initial_score)
-            assert calls == [calculation]
-            assert updated.indicators.route == route
-            _assert_same_score(updated, problem.score(plan, use_cache=False))
+            assert calls == ["terms"]
+            assert updated.indicators.route == "reference-local"
+            assert updated.indicators.values == problem.score(plan, use_cache=False).indicators.values
         finally:
             problem.close()
 
@@ -199,13 +194,13 @@ def test_fractional_cell_area_rounding_allows_same_grid_updates():
         )
         try:
             previous = problem.initial_score
-            # The native full and rendered area formulas round differently.
-            assert previous.indicators.domain_area != previous.state.domain_area
+            # Without a cutoff, the native full and rendered area formulas round differently.
+            assert (previous.indicators.domain_area != previous.state.domain_area) == (not cutoff)
             for unit_id in (1, 2):
                 plan = problem.apply(previous.plan, ("restore", unit_id))
                 updated = problem.score(plan, previous=previous)
                 full = problem.score(plan, use_cache=False)
-                assert updated.indicators.route == "reference"
+                assert updated.indicators.route == ("reference-local" if cutoff else "reference")
                 for name in ("PC", "EC", "N"):
                     assert updated.indicators.values[name] == pytest.approx(
                         full.indicators.values[name], rel=1e-9, abs=0
@@ -262,7 +257,7 @@ def route_problem():
     )
 
 
-def test_local_route_reuses_window_and_checks_each_state_once(route_problem, monkeypatch):
+def test_local_route_updates_terms_and_checks_each_state_once(route_problem, monkeypatch):
     _check_local_route(route_problem, monkeypatch)
 
 
@@ -274,63 +269,46 @@ def _check_local_route(problem, monkeypatch):
         action = random.Random(42).choice(sorted(problem.available_actions(previous.plan)))
         restored = problem.render(problem.apply(previous.plan, action))
         native_check = reference.check_capacity_resistance
-        native_window = reference.change_window
-        native_sum = reference.connectivity_change_in_window
+        native_terms = adapter.updated_pixel_terms
         native_reach = reference.Kernel.reach
 
-        def check_update(after, expected_searches):
-            # The original standalone API still checks and finds its own window.
-            change = reference.connectivity_change(
-                cell_capacity(before),
-                before.layers["resistance"],
-                cell_capacity(after),
-                after.layers["resistance"],
-                evaluator.kernel,
-                min_probability=0.001,
-            )
-            numerator = previous.indicators.values["N"] + change
+        def check_update(after, expected):
             bound = 0.001 * float(cell_capacity(after).sum()) ** 2
-            checked, windows, sums, cutoffs = [], [], [], []
+            checked, updates, cutoffs = [], [], []
 
             def check(capacity, resistance):
                 checked.append((capacity, resistance))
                 return native_check(capacity, resistance)
 
-            def window(*args, **kwargs):
-                found = native_window(*args, **kwargs)
-                windows.append(found)
-                return found
-
-            def local_sum(*args, **kwargs):
-                assert kwargs["window"] is windows[0]
-                sums.append(kwargs["window"])
-                return native_sum(*args, **kwargs)
+            def terms(*args):
+                updates.append(args[6])
+                return native_terms(*args)
 
             def reach(kernel, min_probability):
                 cutoffs.append(min_probability)
                 return native_reach(kernel, min_probability)
 
+            def window(*args, **kwargs):
+                raise AssertionError("an update with a cutoff searches no window")
+
             with monkeypatch.context() as patch:
                 patch.setattr(reference.Kernel, "reach", reach)
+                patch.setattr(reference, "change_window", window)
+                patch.setattr(adapter, "updated_pixel_terms", terms)
                 for module in (adapter, reference):
                     patch.setattr(module, "check_capacity_resistance", check)
-                    patch.setattr(module, "change_window", window)
-                    patch.setattr(module, "connectivity_change_in_window", local_sum)
                 actual = evaluator.evaluate_addition(before, previous.indicators, after)
             assert len(checked) == 2
             assert checked[0][0] is cell_capacity(before)
             assert checked[0][1] is before.layers["resistance"]
             assert checked[1][0] is cell_capacity(after)
             assert checked[1][1] is after.layers["resistance"]
-            assert len(windows) == expected_searches
-            assert len(sums) == expected_searches
+            assert len(updates) == 1
+            assert updates[0] is previous.indicators._source_terms
             assert cutoffs == [0.001]
-            assert actual.values["N"] == numerator
-            assert actual.values["PC"] == numerator / after.domain_area**2
-            assert actual.values["EC"] == math.sqrt(numerator)
+            assert actual.values == expected.values
             assert actual.error_bounds["N"] == bound
-            assert actual.error_bounds["PC"] == bound / after.domain_area**2
-            assert actual.error_bounds["EC"] == bound / (math.sqrt(numerator + bound) + math.sqrt(numerator))
+            assert actual.error_bounds == expected.error_bounds
             assert actual.domain_area == after.domain_area
             assert actual.units == {"PC": "1", "EC": "cell_size_unit^2", "N": "cell_size_unit^4"}
             assert actual.settings == {
@@ -342,7 +320,7 @@ def _check_local_route(problem, monkeypatch):
             assert actual.route == "reference-local"
             assert actual.seconds >= 0
 
-        for after, expected_searches in ((restored, 1), (before, 0)):
-            check_update(after, expected_searches)
+        for after, expected in ((restored, evaluator.evaluate(restored)), (before, previous.indicators)):
+            check_update(after, expected)
     finally:
         problem.close()
