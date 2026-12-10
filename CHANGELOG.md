@@ -4,6 +4,23 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.8.1
+
+10 December 2026.
+
+- **Ray startup.** If a worker process exits while Ray is starting, the
+  launch continues. Startup takes about a minute longer in that case.
+- **A launch that cannot stop.** A library can hold Python's interpreter
+  lock, or the whole process can be suspended. If this keeps the launch
+  from stopping within 180 seconds after a time limit or the deadline
+  set by `hours`, Python's `faulthandler` prints the stack of each thread
+  and, except on Windows, ends the process with status `1`. On Windows,
+  end the process yourself if it is still running. Resume the launch
+  with `--continue` in the same run folder.
+- **The empty plan's score.** On the first launch of 0.8.1 in a run
+  folder from 0.8.0, the Python scorer recomputes the empty plan's
+  score and saves it.
+
 ## 0.8.0
 
 9 December 2026.

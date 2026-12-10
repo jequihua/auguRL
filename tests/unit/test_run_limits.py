@@ -1,16 +1,20 @@
 """Time limits, interruptions and cleanup during a training launch."""
 
 import _thread
+import faulthandler
+import io
 import json
 import logging
+import os
 import re
 import signal
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 import yaml
@@ -35,6 +39,8 @@ def exits(monkeypatch):
     statuses = []
     monkeypatch.setattr(run_training, "_CLEANUP_SECONDS", 5.0)
     monkeypatch.setattr(run_training.os, "_exit", statuses.append)
+    # The real timer would end the test process.
+    monkeypatch.setattr(run_training, "faulthandler", Mock())
     yield statuses
     assert statuses == []
 
@@ -456,3 +462,89 @@ def test_the_exit_timer_does_not_cut_the_copy_of_the_logs(launch, monkeypatch, e
         launch(start_hook=_wait_for_the_limit, start_timeout_s=1)
     copy.assert_called_once()
     assert exits == []
+
+
+def test_each_limit_arms_the_last_resort_and_the_end_of_its_stage_cancels_it(launch, monkeypatch):
+    monkeypatch.setattr(run_training, "_LAST_RESORT_SECONDS", 7.0)
+    launch(start_timeout_s=100, sample_timeout_s=50)
+    armed = call.dump_traceback_later
+    cancelled = call.cancel_dump_traceback_later()
+    assert run_training.faulthandler.mock_calls == [
+        armed(112.0, exit=os.name != "nt"),
+        cancelled,
+        armed(62.0, exit=os.name != "nt"),
+        cancelled,
+        armed(62.0, exit=os.name != "nt"),
+        cancelled,
+        cancelled,
+    ]
+
+
+def test_the_last_resort_stays_after_the_limit_until_ray_has_shut_down(launch, monkeypatch):
+    timer = run_training.faulthandler
+    during_cleanup = []
+
+    @contextmanager
+    def session(config, directory, *, on_runtime_error):
+        algorithm = MagicMock()
+        algorithm.train.side_effect = _wait_for_the_limit
+        try:
+            yield algorithm
+        finally:
+            during_cleanup.append(timer.mock_calls[-1])
+
+    monkeypatch.setattr(run_training, "training_session", session)
+    with pytest.raises(TimeoutError):
+        launch(sample_timeout_s=1)
+    assert during_cleanup == [call.dump_traceback_later(66.0, exit=os.name != "nt")]
+    assert timer.mock_calls[-1] == call.cancel_dump_traceback_later()
+
+
+def test_no_last_resort_outside_the_main_thread(launch):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(launch, start_timeout_s=100, sample_timeout_s=50).result()
+    assert run_training.faulthandler.mock_calls == []
+
+
+class _NoDescriptor:
+    def write(self, text):
+        return len(text)
+
+
+class _FailingDescriptor(_NoDescriptor):
+    def fileno(self):
+        raise OSError("no descriptor")
+
+
+def _closed_file(tmp_path):
+    stream = (tmp_path / "closed").open("w")
+    stream.close()
+    return stream
+
+
+@pytest.mark.parametrize(
+    ("stream", "seconds"),
+    [
+        (lambda tmp_path: None, 1000.0),
+        (lambda tmp_path: io.StringIO(), 1000.0),
+        (lambda tmp_path: _NoDescriptor(), 1000.0),
+        (lambda tmp_path: _FailingDescriptor(), 1000.0),
+        (_closed_file, 1000.0),
+        (lambda tmp_path: sys.stderr, threading.TIMEOUT_MAX + 180),
+    ],
+    ids=[
+        "no stream",
+        "a stream in memory",
+        "no descriptor",
+        "a descriptor that fails",
+        "a closed file",
+        "a time beyond the timer",
+    ],
+)
+def test_the_launch_goes_on_where_the_last_resort_cannot_be_armed(tmp_path, monkeypatch, stream, seconds):
+    monkeypatch.setattr(run_training, "faulthandler", faulthandler)
+    monkeypatch.setattr(sys, "stderr", stream(tmp_path))
+    try:
+        run_training._arm_last_resort(seconds)
+    finally:
+        faulthandler.cancel_dump_traceback_later()

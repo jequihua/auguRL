@@ -47,8 +47,9 @@ The tests `test_start_limit_ends_the_launch`,
 `test_an_interrupt_on_its_way_lands_before_the_record`,
 `test_an_iteration_error_before_the_limit_keeps_its_message`,
 `test_an_iteration_error_survives_a_slow_scorer_close`,
-`test_a_start_error_before_the_limit_keeps_its_message` and
-`test_the_exit_timer_does_not_cut_the_copy_of_the_logs` of
+`test_a_start_error_before_the_limit_keeps_its_message`,
+`test_the_exit_timer_does_not_cut_the_copy_of_the_logs` and
+`test_the_last_resort_stays_after_the_limit_until_ray_has_shut_down` of
 `test_run_limits.py` each take one to three seconds, because they wait
 past time limits of about one second.
 Test one behaviour per test. Use a table of cases when setup and assertions

@@ -1,6 +1,7 @@
 """Train a policy and publish its checkpoints and iteration records in a run folder."""
 
 import _thread
+import faulthandler
 import logging
 import os
 import platform
@@ -23,12 +24,17 @@ from .train import build_training_config, check_algorithm_options, training_sess
 
 _CONTINUE_LATER = 75
 _CLEANUP_SECONDS: float = 120
+_LAST_RESORT_SECONDS: float = 60
 _LOG = logging.getLogger(__name__)
 _LOG_FILE_BYTES: int = 64 * 2**20
 
 
 class _Watchdog:
-    """Interrupt the main thread when a stage outlasts its limit; end the process if the cleanup then hangs."""
+    """Interrupt the main thread when a stage outlasts its limit; end the process if the cleanup then hangs.
+
+    Neither can run while a library keeps the interpreter lock. `faulthandler` needs no lock: it prints every thread's
+    stack then and, except on Windows, ends the process.
+    """
 
     def __init__(self):
         self.active = threading.current_thread() is threading.main_thread()
@@ -62,6 +68,7 @@ class _Watchdog:
                 self._timer = threading.Timer(self.seconds, self._fire, args=(stage,))
                 self._timer.daemon = True
                 self._timer.start()
+                _arm_last_resort(self.seconds + _CLEANUP_SECONDS + _LAST_RESORT_SECONDS)
 
     def disarm(self):
         with self._lock:
@@ -77,12 +84,14 @@ class _Watchdog:
             self._cancel()
 
     def close(self):
-        """Stop both timers: Ray has shut down, and only the package's own cleanup is left."""
+        """Stop every timer: Ray has shut down, and only the package's own cleanup is left."""
         with self._lock:
             self._cancel()
             if self._exit is not None:
                 self._exit.cancel()
                 self._exit = None
+            if self.active:
+                faulthandler.cancel_dump_traceback_later()
 
     def _interrupt(self, number, frame):
         """Raise the interrupt of a limit; leave a SIGINT from outside to the handler that was there before."""
@@ -95,8 +104,10 @@ class _Watchdog:
 
     def _cancel(self):
         if self._timer is not None:
+            # The stage ended before its limit. After the limit, the last resort stays until `close`.
             self._timer.cancel()
             self._timer = None
+            faulthandler.cancel_dump_traceback_later()
 
     def _fire(self, stage):
         with self._lock:
@@ -119,6 +130,16 @@ def _exit_after_cleanup():
         flush=True,
     )
     os._exit(_CONTINUE_LATER)
+
+
+def _arm_last_resort(seconds):
+    """Have `faulthandler` print every thread's stack after `seconds` and, except on Windows, end the process."""
+    try:
+        # On Windows the exit does not end a process that has loaded torch while the main thread keeps the lock.
+        faulthandler.dump_traceback_later(seconds, exit=os.name != "nt")
+    except Exception:
+        # Standard error has no file descriptor, or the time is beyond what the timer takes. No refusal fails a launch.
+        pass
 
 
 def _start_limit(settings, launch):
@@ -296,6 +317,13 @@ def train_run(
     build_config=build_training_config,
 ):
     """Train a policy, record its iterations and save its checkpoints.
+
+    In the main thread, each time limit and the deadline of `hours` arm the
+    one timer of `faulthandler.dump_traceback_later`, in the place of a timer
+    that the caller armed. If the launch cannot stop itself within 180 seconds
+    after one of them, because a library keeps Python's interpreter lock or
+    the process was suspended, Python prints the stack of every thread and,
+    except on Windows, ends the process with status 1.
 
     Parameters
     ----------

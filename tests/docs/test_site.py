@@ -451,8 +451,8 @@ def package_string_literals():
 
 @pytest.mark.parametrize("message", _troubleshooting_messages())
 def test_troubleshooting_message_in_source(message, package_string_literals):
-    if message == "Extra inputs are not permitted":
-        return  # Pydantic supplies this message.
+    if message in {"Extra inputs are not permitted", "Timeout (…)!"}:
+        return  # Pydantic and Python's faulthandler supply these messages.
     for piece in message.split("…"):
         if len(piece) >= 3:
             assert any(piece in literal for literal in package_string_literals), piece

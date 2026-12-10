@@ -454,6 +454,8 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
                         log_to_driver=log_to_driver,
                         _temp_dir=runtime_dir,
                         runtime_env={"env_vars": settings},
+                        # Ray would hold this call, with no limit, until a worker for every processor has registered.
+                        _system_config={"prestart_worker_first_driver": False},
                     )
                 algo = config.algo_class(config=config, storage=training_storage(directory))
                 yield algo
