@@ -90,8 +90,9 @@ With a positive cutoff, the Python scorer can update a score using
 only the area a choice can affect. With zero cutoff it makes a full
 measurement. On one Windows case with 2,600 habitat cells, a full score
 took 0.13 seconds and an update took 0.014 seconds at block sizes 1, 5
-and 20. These timings come from a single trial. With blocks and a cutoff
-the scorer stores one number per habitat cell in each score it keeps.
+and 20. These timings come from a single trial. With a cutoff the
+scorer stores one number per habitat cell in each score it keeps, with
+blocks and with pixel patches.
 Memory use on a large case has not been measured.
 
 The solver [`greedy_local`][augurl.solve.greedy_local] can reuse gains

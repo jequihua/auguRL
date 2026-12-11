@@ -31,6 +31,9 @@ Cutoff
     the search by the lowest resistance, which free travel inside a patch rules out for block scores.
     On a graph above CROP_MIN_CELLS cells, each square of sources is searched among the cells within
     the cutoff's cost of it. A block update finds the affected sources by cost on both patch graphs.
+    For pixel patches the scorer keeps one term per habitat cell, that cell's own sum over its targets
+    (pixel_terms). After a change it searches again only the cells within the cutoff's cost of a changed
+    cell and keeps the other terms (updated_pixel_terms), so an update equals a full score.
     With min_probability = 0 the result is exact.
 
 Inputs are plain arrays of one shape: capacity (>= 0, e.g. habitat area per cell in m2, 0 where there
@@ -349,8 +352,10 @@ def change_window(changed, res_b, res_a, reach, cells):
     )
     seeds = np.flatnonzero(changed[win].ravel())
     near = np.zeros(changed[win].size, bool)
+    # A cell whose own search reaches a change at the exact reach can lie one rounding beyond it from the change.
+    limit = influence_limit(reach, near.size)
     for res in (res_b[win], res_a[win]):
-        near |= np.isfinite(dijkstra(grid_graph(res), directed=False, indices=seeds, limit=reach, min_only=True))
+        near |= np.isfinite(dijkstra(grid_graph(res), directed=False, indices=seeds, limit=limit, min_only=True))
     return win, near.reshape(changed[win].shape)
 
 
@@ -377,8 +382,8 @@ def influence_limit(reach, cell_count):
 
     A simple path has fewer than cell_count edges. While a partial sum stays below twice reach,
     a rounding error is at most one ulp of reach. Budget for the sums in both directions and
-    for joining two paths in the greedy bound. The score and the block-patch route count keep the
-    exact cutoff; the pixel route counts every source that its search reaches.
+    for joining two paths in the greedy bound. Every sum and the count of the block-patch route keep
+    the exact cutoff.
     """
     allowance = 4 * cell_count * math.ulp(reach)
     return math.inf if allowance >= reach else math.nextafter(reach + allowance, math.inf)

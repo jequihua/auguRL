@@ -102,7 +102,9 @@ To judge an earlier policy, pass the path to its saved checkpoint, such as
 set `best_policy_every` before the iterations you want to compare. With
 the example setting of `5`, training scores the preferred plan once in
 full every fifth iteration. The first check in each launch also loads the
-case and scores the empty plan. These checks take time in the iteration.
+case. The Python scorer then reads the empty plan's score saved in the
+run folder; another scorer scores the empty plan again. These checks
+take time in the iteration.
 The earliest checked iteration with the highest objective supplies the
 best policy. Once the trainer has recorded a check, you can judge that policy.
 

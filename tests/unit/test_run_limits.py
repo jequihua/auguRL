@@ -496,8 +496,29 @@ def test_the_last_resort_stays_after_the_limit_until_ray_has_shut_down(launch, m
     monkeypatch.setattr(run_training, "training_session", session)
     with pytest.raises(TimeoutError):
         launch(sample_timeout_s=1)
-    assert during_cleanup == [call.dump_traceback_later(66.0, exit=os.name != "nt")]
-    assert timer.mock_calls[-1] == call.cancel_dump_traceback_later()
+    # Armed with the limit for 1 + 5 + 60 seconds, and again for 5 + 60 when the limit fired.
+    armed = call.dump_traceback_later
+    assert during_cleanup == [armed(65.0, exit=os.name != "nt")]
+    assert timer.mock_calls[-3:] == [
+        armed(66.0, exit=os.name != "nt"),
+        armed(65.0, exit=os.name != "nt"),
+        call.cancel_dump_traceback_later(),
+    ]
+
+
+def test_a_timer_that_the_end_of_its_stage_replaced_arms_no_last_resort(launch):
+    armed = []
+
+    def fire_from_the_main_thread():
+        timers = [thread for thread in threading.enumerate() if isinstance(thread, threading.Timer)]
+        [timer] = [thread for thread in timers if not thread.finished.is_set()]
+        run_training.faulthandler.reset_mock()
+        # The main thread is not the stage's timer, as a timer is not that the end of its stage has replaced.
+        timer.function("start")
+        armed.extend(run_training.faulthandler.mock_calls)
+
+    launch(start_hook=fire_from_the_main_thread, start_timeout_s=100, sample_timeout_s=50)
+    assert armed == []
 
 
 def test_no_last_resort_outside_the_main_thread(launch):

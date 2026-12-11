@@ -134,7 +134,9 @@ it from there.
 The default `sample_timeout_s: auto` leaves the first iteration without
 a sampling limit, then allows 900 seconds plus three times the longest
 iteration so far for one training step. The deadline set by `hours`
-still applies.
+still applies, so a first iteration that hangs uses the whole allowance
+of its launch. If you know how long one iteration takes, set
+`sample_timeout_s` to a number.
 
 The progress lines on standard error show which stage the launch
 reached. Exit status `75` means the run has iterations left because a
@@ -170,7 +172,7 @@ else
     status=$?
 fi
 if [[ $status -eq 75 && $jobs_left -gt 0 ]]; then
-    sbatch --export=ALL,JOBS_LEFT=$((jobs_left - 1)) retry-job.sh --continue
+    JOBS_LEFT=$((jobs_left - 1)) sbatch --export=ALL retry-job.sh --continue
 fi
 exit "$status"
 ```

@@ -465,6 +465,15 @@ class AuthoredPage(Treeprocessor):
         self.root = root
 
 
+def test_pages_name_the_seconds_of_the_last_resort():
+    from augurl.rl import run_training
+
+    seconds = f"{run_training._CLEANUP_SECONDS + run_training._LAST_RESORT_SECONDS:.0f} seconds"
+    assert seconds == "180 seconds"
+    for page in ("guides/troubleshooting.md", "guides/cluster.md"):
+        assert seconds in " ".join((MANUAL / page).read_text(encoding="utf-8").split()), page
+
+
 def _markdown_tree(source):
     extensions = dict(CONFIG["project"]["markdown_extensions"])
     extensions.pop("toc", None)  # Only links written by the author count.

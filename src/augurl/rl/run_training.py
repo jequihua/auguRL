@@ -118,6 +118,8 @@ class _Watchdog:
             self._exit = threading.Timer(_CLEANUP_SECONDS, _exit_after_cleanup)
             self._exit.daemon = True
             self._exit.start()
+            # A limit that fires late, once a library lets go of the lock, still leaves the exit above its time.
+            _arm_last_resort(_CLEANUP_SECONDS + _LAST_RESORT_SECONDS)
             # Under the lock, so that the main thread, once it holds the lock, knows the interrupt is on its way.
             _thread.interrupt_main()
 
@@ -320,10 +322,10 @@ def train_run(
 
     In the main thread, each time limit and the deadline of `hours` arm the
     one timer of `faulthandler.dump_traceback_later`, in the place of a timer
-    that the caller armed. If the launch cannot stop itself within 180 seconds
-    after one of them, because a library keeps Python's interpreter lock or
-    the process was suspended, Python prints the stack of every thread and,
-    except on Windows, ends the process with status 1.
+    that the caller armed. If a library keeps Python's interpreter lock, or
+    the process is suspended, until 180 seconds past one of them, Python
+    prints the stack of every thread and, except on Windows, ends the process
+    with status 1.
 
     Parameters
     ----------

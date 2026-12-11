@@ -111,6 +111,21 @@ def test_cost_windows_match_full_differences_and_tight_windows_can_fail():
     assert tight_failures > 0
 
 
+def test_a_change_counts_the_pair_at_the_exact_reach_as_two_full_scores_do():
+    # From the restored cell the path to the nearest habitat cell sums to 0.6000000000000001, from that cell to 0.6.
+    resistance = np.array([[0.1, 0.1, 0.3, 0.3, 20.0, 1.0, 20.0, 1.0]])
+    before = np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]])
+    after = before.copy()
+    after[0, 0] = 1.0
+    kernel = reference.Kernel(0.6, 0.5)
+    assert kernel.reach(0.5) == 0.6
+    assert reference.reach_in_cells(0.6, resistance) < resistance.shape[1]
+    scores = [reference.connectivity(cap, resistance, 1, kernel, min_probability=0.5) for cap in (before, after)]
+    assert [score.numerator for score in scores] == pytest.approx([3.0, 4.5])
+    change = reference.connectivity_change(before, resistance, after, resistance, kernel, min_probability=0.5)
+    assert change == pytest.approx(1.5)
+
+
 def test_raster_bound_selects_cost_window(monkeypatch):
     resistance = np.ones((4, 12))
     changed = np.zeros(resistance.shape, dtype=bool)

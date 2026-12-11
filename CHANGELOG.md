@@ -4,6 +4,27 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.8.2
+
+11 December 2026.
+
+- **Pairs at the exact reach.**
+  [`connectivity_change`][augurl.families.connectivity.connectivity_change]
+  now returns the difference between two full scores even when a
+  path's cost equals the reach to the last bit. In 0.8.1 it could
+  miss the pair of cells at the ends of that path. Scores for
+  training, judging and solvers are unchanged.
+- **A time limit that fires late.** If a library holds Python's
+  interpreter lock past a limit, the timer can fire late when the
+  library releases the lock. The launch then has the full 120 seconds
+  for cleanup before it exits with status `75`. On Linux, the last
+  resort in 0.8.1 could end the launch first with status `1`.
+- **Cluster jobs.** The cluster guide's job sketch now sets
+  `JOBS_LEFT` for `sbatch` itself. The sketch has not been run on Slurm.
+- **The empty plan's score.** On the first launch of 0.8.2 in a run
+  folder from 0.8.1, the Python scorer recomputes the empty plan's
+  score and saves it.
+
 ## 0.8.1
 
 10 December 2026.

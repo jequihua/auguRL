@@ -10,7 +10,9 @@ set by `hours` stopped a launch of `train` before the run reached its
 Errors go to standard error on one line beginning with `augurl:`. For an
 error that the package does not raise for a user's input, such as
 `KeyError`, Python's traceback comes first and the line names the type
-of the error.
+of the error. A launch that cannot stop itself at a time limit or the
+deadline prints no such line: Python prints the stack of each thread,
+as [Troubleshooting](../guides/troubleshooting.md) describes.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

@@ -12,7 +12,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `submitted.yaml`, `submitted-….yaml` | YAML files | Exact input when a launch takes a YAML file. Continuations add the launch and attempt numbers to the name. |
 | `.training.lock` | Lock file | Allows one trainer at a time to write to the folder. The file stays between launches. |
 | `footprints/` | Folder | Cached cells and fractions covered by each candidate polygon, in `footprints-v1-….npz`. |
-| `empty_reading.json`, `empty_reading.npy` | JSON object, NumPy array | The Python scorer's reading of the empty plan and, with a cutoff, each habitat cell's share of it. Each launch saves them when it prepares the case. The sampling workers, judging and later launches use them in place of a new score when the package version, the scorer's recipe and the case's rasters are the same. |
+| `empty_reading.json`, `empty_reading.npy` | JSON object, NumPy array | The Python scorer's reading of the empty plan and, with a cutoff, each habitat cell's share of it. Each launch saves them when it prepares the case. The sampling workers, judging and later launches use them in place of a new score when the package version, the scorer's recipe and the case's rasters are the same. The JSON object holds a checksum of its own content under `sha256`. A file that is missing, damaged or changed by hand is not used, and the score is computed. |
 | `first_gains.json` | JSON object | Identity of the case and, when `feature_groups` includes `first_gain`, the gains from restoring each candidate on its own. |
 | `iterations/` | Folder | One numbered record, `iterations/….json`, per finished iteration. |
 | `checkpoints/` | Folder | Saved policies in `iteration_…/` folders. A retry can use `iteration_…_launch_…/`. |
@@ -38,7 +38,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `longest_iteration_seconds` | Number | Longest recorded iteration in seconds, once an iteration has finished. |
 | `scores_first_gains` | Integer | Score requests for candidates tried on their own. |
 | `scores_best_policy` | Integer | Preferred plans scored during training. |
-| `scores_empty_plan` | Integer | Empty-plan scores from preparing the case at each launch, including one per extra process that scored first gains, and from finished iterations. |
+| `scores_empty_plan` | Integer | Empty-plan scores from preparing the case at each launch, including one per extra process that scored first gains, and from finished iterations. The count includes requests that the saved reading answered without a new score. |
 | `scores_total` | Integer | Total training requests for first gains, preferred plans, empty plans and the `scores` in finished iteration records. |
 | `launches` | Array of objects | Launch records in order, starting with the first. |
 | `launch_seed_spacing` | Integer | Spacing between the seeds of successive launches. Absent in a run folder made before the key existed. Such a folder allows at most sixteen sampling workers per launch. |
@@ -83,7 +83,7 @@ Each `iterations/….json` records one finished iteration. The run-wide counts i
 | `scores` | Integer | Requests to score choices with `every_step`, or complete plans with `end_only`, in those replies. |
 | `scores_by_route` | Object | Number of successful scores on each route in those replies. The Python scorer uses `reference` to score the whole raster and `reference-local` to update the previous score. Absent in a record written before the key existed. |
 | `scoring_seconds` | Number | Time the environments spent scoring, in seconds. With sampling workers, the record adds their times together. Absent in a record written before the key existed. |
-| `scores_empty_plan` | Integer | Empty-plan scores from environments whose first episode appears in this iteration's replies. The first preferred-plan check of a launch adds one. |
+| `scores_empty_plan` | Integer | Empty-plan scores from environments whose first episode appears in this iteration's replies. The first preferred-plan check of a launch adds one. The count includes requests that the saved reading answered without a new score. |
 | `returned_episodes`, `dropped_episodes_iteration` | Integer, each | Successfully scored episodes and failed episodes in the replies received this iteration. |
 | `undelivered_episodes_iteration` | Integer | Episodes that the workers finished this iteration in replies that did not arrive. With PPO the trainer waits for every worker, so a value above `0` means replies were lost, and the trainer warns. With IMPALA, an episode still on its way counts here in one iteration and is subtracted in a later one. Absent in a record written before the key existed. |
 | `episode_return_min`, `episode_return_mean`, `episode_return_max` | Number, each | Lowest, mean and highest sum of rewards among those successful episodes. |
