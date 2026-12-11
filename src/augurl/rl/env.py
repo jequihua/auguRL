@@ -44,10 +44,8 @@ class AugurlEnv(gym.Env):
     account, and any action limit.
 
     In raster mode, each unit with an available choice must cover exactly
-    one whole cell so `Units.cell` can locate it. The returned
-    `unit_valid_mask` contains a one for every grid cell. Its declared
-    length is the first problem's unit count. If that count is smaller than
-    the number of grid cells, the returned mask is longer than the declared space.
+    one whole cell so `Units.cell` can locate it. `unit_valid_mask` holds
+    a one for every unit of the first problem.
 
     With unit features, rows follow the active problem's unit order and
     end with zero padding. Here `unit_valid_mask` marks real rows with
@@ -99,6 +97,12 @@ class AugurlEnv(gym.Env):
         problems with the first problem's unit IDs, in their given order.
         With unit features, each reset sets the choices from the active
         problem's real units. Padding has no entry here.
+    problem : Problem or None
+        The active problem, set by `reset`.
+    score : Score or None
+        The current episode's plan and state with the indicators and
+        objective of the last scored plan, the empty plan's after `reset`.
+        Set by `reset` and `step`.
     episode_score_requests : int
         Scoring requests since reset, including those that raised an error.
     scenario_episodes : Counter
@@ -259,10 +263,10 @@ class AugurlEnv(gym.Env):
 
     def _observation(self, problem: Problem, score: Score) -> dict[str, np.ndarray]:
         available = set(problem.available_actions(score.plan))
+        # Gymnasium types this Dict of Boxes as Space.
+        boxes = cast(Mapping[str, spaces.Box], self.observation_space)
         if self.feature_function is not None:
             rows, glob = self._feature_arrays(problem, score)
-            # Gymnasium types this Dict of Boxes as Space.
-            boxes = cast(Mapping[str, spaces.Box], self.observation_space)
             if rows.shape[1] != boxes["units"].shape[1] or glob.shape != boxes["global"].shape:
                 raise ValueError("feature widths must agree across problems and steps")
             ids = _unit_ids(problem)
@@ -288,8 +292,35 @@ class AugurlEnv(gym.Env):
                 dtype=np.float64,
             ),
             "action_mask": mask,
-            "unit_valid_mask": np.ones(self.shape[0] * self.shape[1], dtype=np.float32),
+            "unit_valid_mask": np.ones(boxes["unit_valid_mask"].shape, dtype=np.float32),
         }
+
+    def observation(self, score: Score | None = None) -> dict[str, np.ndarray]:
+        """Build an observation of the active problem; the environment scores no plan for it.
+
+        Parameters
+        ----------
+        score : Score or None
+            A score of the active problem. Its plan gives the action mask.
+            In a raster observation its state gives the encoded layers and
+            the balances, its plan the layer of available cells, and its
+            objective ends the global vector. A feature function receives
+            the score itself. Defaults to the current episode's score.
+
+        Returns
+        -------
+        dict
+            New arrays under the keys of the observations that `reset` and
+            `step` return. The episode stays as it is.
+
+        Raises
+        ------
+        RuntimeError
+            If `reset` has not yet started an episode.
+        """
+        if self.problem is None or self.score is None:
+            raise RuntimeError("reset must start an episode before observation")
+        return self._observation(self.problem, self.score if score is None else score)
 
     def reset(self, *, seed=None, options: dict[str, Any] | None = None) -> tuple[dict[str, np.ndarray], _EpisodeInfo]:
         """Start an episode from the empty plan of a selected problem.

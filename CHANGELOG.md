@@ -4,6 +4,25 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.8.3
+
+11 December 2026.
+
+- **Observations without scoring.** [`AugurlEnv`][augurl.rl.env.AugurlEnv]
+  has a new [`observation`][augurl.rl.env.AugurlEnv.observation] method.
+  It returns the observation for the episode's current score or for a
+  score you supply for the same problem. The environment requests no
+  score in either case.
+- **Raster masks.** A raster environment now returns `unit_valid_mask`
+  with one entry per unit of the first problem, as declared. In 0.8.2
+  the mask had one entry per grid cell. If the first problem had more
+  or fewer units than the grid had cells, the observation fell outside
+  the declared space. The mask is unchanged when the counts match.
+  Unit rows and training from the command line are unaffected.
+- **The empty plan's score.** On the first launch of 0.8.3 in a run
+  folder from 0.8.2, the Python scorer recomputes the empty plan's
+  score and saves it.
+
 ## 0.8.2
 
 11 December 2026.

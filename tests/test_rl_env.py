@@ -11,7 +11,7 @@ from augurl.families.connectivity import Kernel
 from augurl.families.connectivity.adapter import ReferenceEvaluator
 from augurl.families.connectivity.landscape import Restore, connectivity_landscape
 from augurl.objective import Objective, reward
-from augurl.problem import EndRule, Problem
+from augurl.problem import EndRule, Problem, Score
 from augurl.rl.env import AugurlEnv
 
 
@@ -287,6 +287,79 @@ def test_end_only_counts_evaluations_and_keeps_current_observations(monkeypatch,
             assert env.score.objective == pytest.approx(final_score.objective, rel=1e-9)
             assert obs["global"][-1] == env.score.objective
     assert sum(earned_rewards) == pytest.approx(expected_return, rel=1e-9)
+
+
+@pytest.mark.parametrize("unit_features", [False, True])
+def test_observation_follows_a_plan_without_a_score_and_leaves_the_episode(monkeypatch, unit_features):
+    problem = make_problem()
+
+    def features(problem, score):
+        return score.state.layers["habitat"].reshape(-1, 1), np.asarray(
+            [score.state.balances["selections"], score.objective]
+        )
+
+    def same(left, right):
+        assert left.keys() == right.keys()
+        for key in left:
+            np.testing.assert_array_equal(left[key], right[key])
+
+    feature_function = features if unit_features else None
+    stepped = AugurlEnv(problem, scoring="end_only", feature_function=feature_function)
+    walked = AugurlEnv([make_problem(limit=1), problem], feature_function=feature_function)
+    with pytest.raises(RuntimeError, match="before observation"):
+        walked.observation()
+    stepped.reset()
+    first, _ = walked.reset(options={"problem_id": 1})
+    same(walked.observation(), first)
+    calls = []
+    monkeypatch.setattr(ReferenceEvaluator, "evaluate", lambda *args: calls.append("full"))
+    monkeypatch.setattr(ReferenceEvaluator, "evaluate_addition", lambda *args: calls.append("addition"))
+    score = walked.score
+    for action in (1, 2):
+        # An end-only step before the last one moves the plan and the state and keeps the last objective.
+        expected = stepped.step(action)[0]
+        same(stepped.observation(), expected)
+        plan = problem.apply(score.plan, walked.actions[action])
+        score = Score(plan, problem.render(plan), score.indicators, score.objective)
+        seen = walked.observation(score)
+        same(seen, expected)
+        assert walked.observation_space.contains(seen)
+        seen["global"].fill(-1)
+        seen["action_mask"].fill(1)
+        same(walked.observation(score), expected)
+    marked = Score(score.plan, score.state, score.indicators, score.objective + 1)
+    assert walked.observation(marked)["global"][-1] == score.objective + 1
+    assert calls == []
+    assert walked.plan == Plan()
+    assert walked.score is problem.initial_score
+    assert walked.episode_score_requests == 0
+    same(walked.observation(), first)
+
+
+def test_raster_observations_lie_in_the_space_when_units_cover_part_of_the_grid():
+    landscape = connectivity_landscape([[1, 0, 0], [0, 0, 1]], [[1, 20, 20], [20, 20, 1]], 2)
+    units = Units(
+        landscape.shape, ids=(7, 9), cells=np.asarray([1, 4]), fractions=np.ones(2), starts=np.asarray([0, 1, 2])
+    )
+    problem = Problem(
+        landscape,
+        units,
+        {"restore": Restore((7, 9), 1)},
+        Budget({"selections": 2}),
+        ReferenceEvaluator(Kernel(5, 0.5)),
+        objective=Objective("PC"),
+        end_rule=EndRule(None),
+    )
+    env = AugurlEnv(problem)
+    assert env.observation_space["action_mask"].shape == (2,)
+    assert env.observation_space["unit_valid_mask"].shape == (2,)
+    observation, _ = env.reset()
+    assert env.observation_space.contains(observation)
+    observation, *_ = env.step(0)
+    assert env.observation_space.contains(observation)
+    assert env.observation_space.contains(env.observation())
+    np.testing.assert_array_equal(observation["unit_valid_mask"], np.ones(2))
+    np.testing.assert_array_equal(observation["raster"][2], [[0, 0, 0], [0, 1, 0]])
 
 
 def test_reset_scoring_override_is_only_for_one_episode():

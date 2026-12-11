@@ -86,6 +86,11 @@ complete plan and gives the whole reward at that step. If a fixed problem has
 feasible choices outside the mask, the episode can end before the plan is
 complete. In that case `end_only` gives no final score.
 
+The environment's [`observation`][augurl.rl.env.AugurlEnv.observation]
+method returns what the policy sees for the episode's current score, or
+for another score of the same problem that you pass. The environment
+requests no score for it.
+
 ## Two Choices on Three Tiles
 
 On the three tiles in [What a Problem Is](problem.md), the budget allows
