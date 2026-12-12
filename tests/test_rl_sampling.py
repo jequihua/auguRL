@@ -70,6 +70,7 @@ REVERSED = ((15, 14, 13, 12, 11, 10), (5, 4, 3, 2, 1, 0), {11, 12, 13, 14})
 THREE_UNITS = ((1, 1, 1), (0, 1, 2, 3))
 REFUSAL = "^raster training rates action {0} by grid cell {0}: unit {1} must be that cell$"
 NOT_ONE_CELL = "^unit does not have a single full-cell footprint$"
+AT_RESET = r"\nRaised by reset {} of runner 0, for the problem {}\.$"
 
 
 def unit_rows(problem, score):
@@ -164,22 +165,65 @@ def test_raster_training_refuses_a_generated_problem_and_keeps_the_episode(monke
         return built[-1]
 
     env = ProblemEnv(build_training_config(scenario_factory=factory, scenario_ids=range(3)).env_config)
-    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)[:-1] + AT_RESET.format(0, 1)):
         env.reset(options={"scenario_id": 1})
     env.reset(options={"scenario_id": 0})
-    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)[:-1] + AT_RESET.format(1, 1)):
         env.reset(options={"scenario_id": 1})
-    with pytest.raises(ValueError, match="^generated problem must match the raster shape and actions$"):
+    with pytest.raises(
+        ValueError, match="^generated problem must match the raster shape and actions" + AT_RESET.format(1, 2)
+    ):
         env.reset(options={"scenario_id": 2})
     assert closed == [problem.evaluator for problem in built[1:]]
     assert len(built) == 4
     assert env.problem is built[0]
     assert env.episode_number == 0
     assert env.step(1)[2]
-    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)[:-1] + AT_RESET.format(1, 1)):
         env.reset(options={"scenario_id": 1})
     with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
         ProblemEnv(build_training_config(scenario_factory=factory, scenario_ids=(1, 0)).env_config)
+
+
+def test_the_note_of_a_reset_names_its_number_its_runner_and_the_problem_that_was_asked_for():
+    built = []
+
+    def factory(scenario_id):
+        built.append(scenario_id)
+        if len(built) == 1:
+            return raster_problem(*IN_ORDER, {1, 2})
+        error = OSError("no layer")
+        error.add_note("the factory's own note")
+        raise error
+
+    ids = ("a", "b", "c")
+    config = build_training_config(scenario_factory=factory, scenario_ids=ids, seed=6)
+    env = ProblemEnv(EnvContext(config.env_config, worker_index=2))
+    assert scenario_id_at(6, 2, 0, ids) == "b"
+    with pytest.raises(OSError, match="^no layer\n") as caught:
+        env.reset()
+    assert caught.value.__notes__ == ["the factory's own note", "Raised by reset 0 of runner 2, for the problem 'b'."]
+    assert built == ["a", "b"]
+    with pytest.raises(
+        ValueError, match=r"^unknown problem ID: 'd'\nRaised by reset 0 of runner 2, for the problem 'd'\.$"
+    ):
+        env.reset(options={"problem_id": "d"})
+
+
+class RefusesNotes(Exception):
+    __notes__ = ()
+
+
+def test_an_error_of_a_reset_that_refuses_a_note_is_raised_as_itself():
+    def factory(scenario_id):
+        if scenario_id:
+            raise RefusesNotes("no layer")
+        return raster_problem(*IN_ORDER, {1, 2})
+
+    env = ProblemEnv(build_training_config(scenario_factory=factory, scenario_ids=range(2)).env_config)
+    with pytest.raises(RefusesNotes, match="^no layer$") as caught:
+        env.reset(options={"scenario_id": 1})
+    assert caught.value.__notes__ == ()
 
 
 def test_million_ids_are_lazy_explicit_resets_and_completed_counts(monkeypatch):

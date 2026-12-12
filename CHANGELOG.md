@@ -4,6 +4,89 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.9.0
+
+12 December 2026.
+
+- **Errors on sampling workers.** When the training session checks
+  for worker errors, it stops the run on the first report it finds.
+  In 0.8.4 the run could continue with fewer workers or skip a
+  scenario. As in training without workers, you receive the error
+  raised by the problem factory, scenario factory, environment,
+  feature function, policy module or callback. The main process adds
+  the worker's traceback as a note if the error accepts notes. If
+  the worker cannot pickle the error or the main process cannot
+  unpickle it, you receive a `RuntimeError` with the original type
+  and message.
+  [`train_run`][augurl.rl.run_training.train_run] saves the type of
+  the error you receive as the stop reason. A scoring failure during
+  a step still drops the episode.
+- **When you receive the error.** The session raises only the first
+  reported error. [`training_session`][augurl.rl.train.training_session]
+  checks for it when it builds the algorithm. During training,
+  `Algorithm.train` checks when RLlib brings a worker back and at
+  the end of each iteration. With PPO you receive the error from
+  `Algorithm.train` when sampling for the iteration finishes.
+  If your callbacks override
+  `on_train_result` without calling the package's method or checking
+  for reports themselves, `Algorithm.train` does not raise the
+  worker's error at the end of the iteration.
+- **Errors at the end of a session.** If an `Exception` leaves the
+  session's block while a report is pending, the session raises the
+  worker's error in its place. With IMPALA, `Algorithm.train` first
+  raises RLlib's error for the lost worker. You receive the worker's
+  error when RLlib's error leaves the block. IMPALA workers can
+  keep sampling and report an error after the last iteration. If the
+  block ends normally, the session discards any pending report.
+- **Starting workers.** A session with sampling workers starts one
+  extra Ray process and waits for it to load the configuration before
+  building the algorithm. If workers cannot import a factory's module,
+  the session ends with Ray's error, which names the module. In 0.8.4
+  you received `IndexError: list index out of range`. If a worker
+  could not build its environment, you received the same `IndexError`
+  or training continued with fewer workers.
+- **Restarting workers.** In 0.8.4 an error that interrupted an
+  episode went unreported. RLlib waited 60 seconds before ending
+  the worker and starting it again.
+  [`build_training_config`][augurl.rl.train.build_training_config]
+  removes that wait. If you use the configuration without
+  `training_session`, workers send no reports and RLlib restarts a
+  failed worker immediately. As before, RLlib restarts a worker
+  whose process ends without a Python error.
+- **Upgrading from 0.8.4.** These rules for worker errors also apply
+  to raster training. They replace the behaviour described for
+  sampling workers in the 0.8.4 entry. The raster order check applies
+  without a feature function when there are as many actions as grid cells
+  and all actions belong to one intervention. It rejects a unit with
+  an available choice if the unit covers only part of a cell or
+  spans several cells.
+  Since 0.8.4 the environment has rejected such units at construction
+  for fixed problems and the first problem from a scenario factory.
+  It still checks later generated problems at reset.
+- **Step errors.** If an error escapes a step, you now receive that
+  error even without sampling workers. RLlib used to raise a
+  `RuntimeError` without a message and give the step's error as its
+  cause. If your code raises `RuntimeError()` from another error
+  during sampling, you likewise receive the cause.
+- **Reset errors and tracebacks.** When a reset fails, the training
+  environment tries to add a note with the reset number, runner index
+  and requested problem ID. The traceback shows the note if the
+  exception accepts it. Otherwise the environment raises the original
+  exception without the note. For `ValueError`, `TypeError`,
+  `RuntimeError` and `OSError`, the command line prints the message
+  without the reset note or the worker's traceback.
+- **External scorers.** You can now pickle and copy
+  [`ExternalToolError`][augurl.evaluate.external.tool.ExternalToolError].
+  When this error reaches you through Ray during training, it keeps
+  its type and message. Ray's attempt to copy it used to raise
+  `TypeError: ExternalToolError.__init__() missing 2 required positional arguments`
+  even without sampling workers. If a scorer raises `ExternalToolError`
+  while scoring a step, the environment records the error type and
+  training drops the episode. You do not receive that exception.
+- **Continuing a run.** You can continue a run in its 0.8.4 run
+  folder. On the first launch with 0.9.0, the Python scorer
+  recomputes the empty plan's score and saves it.
+
 ## 0.8.4
 
 12 December 2026.

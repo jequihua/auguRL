@@ -125,7 +125,9 @@ sampling workers play complete episodes with the current policy. The batch size
 batch to adjust the probabilities so that choices with better returns
 than expected become more likely. The next iteration samples with the
 updated policy. The setting `num_env_runners` counts remote sampling
-workers. At zero, the main process plays the episodes itself.
+workers. At zero, the main process plays the episodes itself. If code
+on a sampling worker raises an error, training ends with that error, as
+it does when the main process plays the episodes.
 
 Each algorithm has further options, such as the PPO setting for how much
 one update should change the probabilities of the choices.

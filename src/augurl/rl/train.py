@@ -29,6 +29,7 @@ from .env import AugurlEnv, _EpisodeInfo, validate_scoring_settings
 from .models import RasterContextModule, UnitScorerModule
 from .ray_compat import training_storage, windows_ray_start_ports
 from .sampling import scenario_id_at
+from .worker_errors import ReportingEnvRunner, deliver_worker_errors, raise_worker_error_in_context, reporting_block
 
 
 def ray_work_directory(run_directory):
@@ -47,6 +48,9 @@ class ProblemEnv(AugurlEnv):
     indicators and objective from the last scored plan. NaN is
     an explicitly unscored transport marker, never a learned reward: this env
     must be used with DropFailedEpisodes and complete-episode sampling.
+
+    An error of a reset carries a note with the number of the reset, the
+    runner's index and the ID of the problem that was asked for.
     """
 
     def __init__(self, config):
@@ -92,7 +96,14 @@ class ProblemEnv(AugurlEnv):
         number = self.episode_number + 1
         if "scenario_id" not in options and "problem_id" not in options:
             options["scenario_id"] = scenario_id_at(self.run_seed, self.runner_index, number, self.problem_ids)
-        observation, info = super().reset(seed=seed, options=options)
+        try:
+            observation, info = super().reset(seed=seed, options=options)
+        except Exception as error:
+            scenario = options.get("scenario_id", options.get("problem_id"))
+            with suppress(Exception):
+                # An error class may refuse a note; the error is raised without it then.
+                error.add_note(f"Raised by reset {number} of runner {self.runner_index}, for the problem {scenario!r}.")
+            raise
         self.episode_number = number
         # Gymnasium reserves underscore-prefixed keys in nested dicts. Carry the routes as one mapping.
         self._score_routes: UserDict[str, int] = UserDict()
@@ -267,7 +278,9 @@ def build_training_config(
 
     Each sampling worker uses one environment and one computation thread.
     Sampling collects complete episodes and drops those that fail during
-    scoring. Supply one of the two problem factories.
+    scoring. Supply one of the two problem factories. A sampling worker
+    reports an error that its code raises to `training_session`, which
+    ends the training with that error.
 
     Parameters
     ----------
@@ -389,6 +402,7 @@ def build_training_config(
         )
         .callbacks(DropFailedEpisodes)
         .env_runners(
+            env_runner_cls=ReportingEnvRunner,
             num_env_runners=num_env_runners,
             num_envs_per_env_runner=1,
             num_cpus_per_env_runner=1,
@@ -412,6 +426,8 @@ def build_training_config(
             minibatch_size=minibatch_size,
         )
         .debugging(seed=seed, log_level=log_level, log_sys_usage=False)
+        # A worker that raised an error has reported it; RLlib's wait before it ends the worker would only hold it back.
+        .fault_tolerance(delay_between_env_runner_restarts_s=0.0)
     )
     if algorithm == "impala":
         config.reporting(min_time_s_per_iteration=None, min_sample_timesteps_per_iteration=train_batch_size)
@@ -420,6 +436,7 @@ def build_training_config(
     return config
 
 
+@deliver_worker_errors
 @contextmanager
 def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None):
     """Run the configured algorithm in a local Ray runtime for the duration of the context.
@@ -428,6 +445,22 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
     processes. After a `KeyboardInterrupt`, shut down Ray without stopping
     the algorithm, whose stop would wait for every sampling worker.
     Restore the process's thread and environment settings.
+
+    An error that code raises on a sampling worker ends the session with
+    that error, as it would without workers: an error of the problem
+    factory, the environment, the feature function, the policy module or
+    a callback. The session raises it when the algorithm is built, and
+    `Algorithm.train` raises it when a worker is back or the iteration
+    ends, with the worker's traceback as a note; the callbacks of
+    `build_training_config` look for it there. It is the first error
+    that a worker reported, and the session raises no second. While it
+    waits, it replaces another error that leaves the block and names
+    that one as its cause; if the block ends without an error, it is
+    dropped. With sampling workers, a process of Ray loads the
+    configuration before the algorithm is built; if it cannot, as when
+    a factory lies in a module that only the main process can import,
+    the session raises Ray's error. RLlib starts a worker again whose
+    process ended without a Python error, and training goes on.
 
     Parameters
     ----------
@@ -451,7 +484,13 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
     ------
     RuntimeError
         Ray already has an initialised runtime in this process, or the
-        Windows temporary folder path is longer than 108 characters.
+        Windows temporary folder path is longer than 108 characters. Also
+        an error of a sampling worker that cannot be sent between
+        processes; the message gives its type and message.
+    ray.exceptions.RayError
+        A process of Ray cannot load the configuration.
+    Exception
+        The first error that a sampling worker reported.
     """
     if ray.is_initialized():
         raise RuntimeError("training_session needs its own local Ray runtime")
@@ -484,8 +523,11 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
                         # Ray would hold this call, with no limit, until a worker for every processor has registered.
                         _system_config={"prestart_worker_first_driver": False},
                     )
-                algo = config.algo_class(config=config, storage=training_storage(directory))
-                yield algo
+                with reporting_block(config):
+                    algo = config.algo_class(config=config, storage=training_storage(directory))
+                    # RLlib goes on without a worker that failed while it was built.
+                    raise_worker_error_in_context()
+                    yield algo
             except KeyboardInterrupt:
                 # Stopping the algorithm waits for every sampling worker; a stuck one would hold it for ever.
                 interrupted = True

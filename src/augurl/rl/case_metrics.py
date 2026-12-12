@@ -7,6 +7,7 @@ import numpy as np
 import ray.exceptions
 
 from .callbacks import DropFailedEpisodes, record_drop_share
+from .worker_errors import raise_worker_error
 
 _COUNTER_NAME = "augurl-case-episode-counts"
 _COUNTER_START_TIMEOUT_S = 300
@@ -129,6 +130,7 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
             metrics_logger.log_value(("case_returns", "max"), max(returns), reduce="max")
 
     def on_train_result(self, *, algorithm, result, **kwargs):
+        raise_worker_error()
         config = algorithm.config
         completed, dropped = ray.get(
             self._counts.snapshot.remote()  # pyright: ignore[reportOptionalMemberAccess]  # on_algorithm_init set it.

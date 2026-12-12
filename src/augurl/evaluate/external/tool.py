@@ -30,6 +30,10 @@ class ExternalToolError(RuntimeError):
         self.output_tail = output_tail
         super().__init__(f"{reason}\n{subprocess.list2cmdline(command)}\n{output_tail}".rstrip())
 
+    def __reduce__(self):
+        # A copy or a pickle must not call `__init__` again: `args` holds the message alone.
+        return type(self).__new__, (type(self), *self.args), self.__dict__
+
 
 class ExternalToolEvaluator(ABC):
     """Base class for a scorer that measures a state with an external program.

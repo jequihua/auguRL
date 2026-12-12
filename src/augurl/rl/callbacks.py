@@ -3,6 +3,7 @@
 from ray.rllib.callbacks.callbacks import RLlibCallback
 
 from .ray_compat import discard_failed_episode_metrics
+from .worker_errors import raise_worker_error
 
 
 class EvaluationFailed(RuntimeError):
@@ -52,7 +53,12 @@ class DropFailedEpisodes(RLlibCallback):
         # an unscored NaN as an episode return or let it poison later means.
         discard_failed_episode_metrics(env_runner, failed)
 
+    def on_env_runners_recreated(self, **kwargs):
+        # RLlib has brought a failed worker back. If the worker reported an error, the training ends with it here.
+        raise_worker_error()
+
     def on_train_result(self, *, algorithm, result, **kwargs):
+        raise_worker_error()
         runners = algorithm.env_runner_group.foreach_env_runner(
             runner_episode_counts, local_env_runner=algorithm.config.num_env_runners == 0
         )
