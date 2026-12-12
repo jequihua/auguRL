@@ -27,6 +27,13 @@ identifiers for its choices from the first problem. A cell with a different
 identifier can appear available in a later problem while the mask has no
 choice for it.
 
+Training on these layers rates the choice at each position by the cell at
+the same position, counted along the rows. Each unit with an available
+choice must therefore be the cell at the position of its choice.
+`Units(shape)` gives that order where every problem holds the same
+identifiers in the same order. The training environment refuses a problem
+in which such a unit is another cell.
+
 For candidate polygons in a restoration case, the policy sees a row per
 candidate. The `plan` features always show whether each candidate has
 been selected and whether it is available. Across the whole case the

@@ -64,7 +64,28 @@ class ProblemEnv(AugurlEnv):
             scoring=config.get("scoring", DEFAULT_SCORING),
             reward_scale=config.get("reward_scale", DEFAULT_REWARD_SCALE),
         )
+        for problem in self.problems.values():
+            self._check_raster_units(problem)
         self._pending_empty_plan_scores = len(self.problems) if factory is not None else 0
+
+    def _check_raster_units(self, problem):
+        # RasterContextModule accepts one intervention with one action for each grid cell, and rates the action
+        # at position i by cell i. A choice that the empty plan does not offer is offered by no later plan.
+        cells = self.shape[0] * self.shape[1]
+        if self.feature_function is not None or len(self.actions) != cells or self.actions[0][0] != self.actions[-1][0]:
+            return
+        available = set(problem.available_actions(problem.initial_score.plan))
+        for index, action in enumerate(self.actions):
+            if action in available:
+                row, column = problem.units.cell(action[1])
+                if row * self.shape[1] + column != index:
+                    raise ValueError(
+                        f"raster training rates action {index} by grid cell {index}: unit {action[1]} must be that cell"
+                    )
+
+    def _validate_generated_problem(self, problem):
+        super()._validate_generated_problem(problem)
+        self._check_raster_units(problem)
 
     def reset(self, *, seed=None, options=None):
         options = dict(options or {})
@@ -287,7 +308,13 @@ def build_training_config(
     feature_function : callable or None
         Function returning feature rows per unit and a global vector for
         a problem and score. Supply it for the unit model. Omit it for the
-        raster model, which needs one action per cell.
+        raster model, which needs one action per cell. Each unit with an
+        available choice must then be the cell at the row-major position
+        of its action. `Units(shape)` gives that order where every problem
+        holds the same identifiers in the same order. With one action per
+        cell, all of one intervention, and such a unit on another cell,
+        the training environment raises `ValueError` when it is built, or
+        when it is reset to a generated problem.
     max_units : int or None
         Number of action slots for unit features, including padding. At
         least the largest unit count used in an episode.

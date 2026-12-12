@@ -8,10 +8,16 @@ import pytest
 import torch
 from ray.rllib.env.env_context import EnvContext
 
+from augurl.core import Budget, SetLayers, Units
+from augurl.families.connectivity import Kernel
+from augurl.families.connectivity.adapter import ReferenceEvaluator
+from augurl.families.connectivity.landscape import Restore, connectivity_landscape
 from augurl.families.designation.features import designation_features
 from augurl.families.designation.habitat import HabitatEvaluator
 from augurl.families.designation.problem import designation_problem, toy_designation_problem
+from augurl.problem import Problem
 from augurl.rl.callbacks import DropFailedEpisodes, DroppedEpisodeLimit, runner_episode_counts
+from augurl.rl.env import AugurlEnv
 from augurl.rl.sampling import scenario_id_at
 from augurl.rl.train import ProblemEnv, build_training_config
 
@@ -41,6 +47,139 @@ def test_fixed_problems_report_empty_plan_scores_at_the_first_episode_end(proble
                 assert info["scores_empty_plan"] == problem_count
             else:
                 assert "scores_empty_plan" not in info
+
+
+def raster_problem(ids, cells, eligible, fractions=(1, 1, 1, 1, 1, 1), starts=(0, 1, 2, 3, 4, 5, 6), set_layers=False):
+    landscape = connectivity_landscape([[1, 0, 0], [0, 0, 1]], [[1, 20, 20], [20, 20, 1]], 1)
+    units = Units(
+        landscape.shape, ids=ids, cells=np.asarray(cells), fractions=np.asarray(fractions), starts=np.asarray(starts)
+    )
+    intervention = SetLayers(eligible, {"resistance": 5}) if set_layers else Restore(eligible, 1)
+    return Problem(
+        landscape,
+        units,
+        {intervention.name: intervention},
+        Budget({"selections": 1}),
+        ReferenceEvaluator(Kernel(5, 0.5)),
+    )
+
+
+IN_ORDER = ((0, 1, 2, 3, 4, 5), (0, 1, 2, 3, 4, 5))
+SWAPPED = ((0, 1, 2, 3, 4, 5), (0, 2, 1, 3, 4, 5))
+REVERSED = ((15, 14, 13, 12, 11, 10), (5, 4, 3, 2, 1, 0), {11, 12, 13, 14})
+THREE_UNITS = ((1, 1, 1), (0, 1, 2, 3))
+REFUSAL = "^raster training rates action {0} by grid cell {0}: unit {1} must be that cell$"
+NOT_ONE_CELL = "^unit does not have a single full-cell footprint$"
+
+
+def unit_rows(problem, score):
+    return np.ones((len(problem.units.ids), 1)), np.ones(1)
+
+
+@pytest.mark.parametrize(
+    ("problems", "message"),
+    [
+        ([REVERSED], REFUSAL.format(1, 14)),
+        ([(*SWAPPED, {2, 3})], REFUSAL.format(2, 2)),
+        ([(*SWAPPED, {1}), (*IN_ORDER, {1, 2})], REFUSAL.format(1, 1)),
+        (
+            [(*IN_ORDER, {1, 2}), (*IN_ORDER, {1, 2}), ((0, 2, 1, 3, 4, 5), (0, 1, 2, 3, 4, 5), {1})],
+            REFUSAL.format(1, 1),
+        ),
+        ([(*IN_ORDER, {1, 2}), ((0, 1, 4), (0, 4, 2), {4}, *THREE_UNITS)], REFUSAL.format(4, 4)),
+        ([(*IN_ORDER, {1, 3}, (1, 1, 1, 0.5, 1, 1))], NOT_ONE_CELL),
+        (
+            [((0, 1, 2, 3, 4, 5), (0, 1, 2, 2, 3, 4, 5), {1}, (1, 1, 0.5, 0.5, 1, 1, 1), (0, 1, 3, 4, 5, 6, 7))],
+            NOT_ONE_CELL,
+        ),
+    ],
+    ids=[
+        "reversed",
+        "two_swapped",
+        "first_problem",
+        "third_problem",
+        "second_problem_of_three_units",
+        "half_a_cell",
+        "two_cells",
+    ],
+)
+def test_raster_training_refuses_a_unit_that_is_not_the_cell_of_its_action(problems, message):
+    config = build_training_config(lambda: [raster_problem(*problem) for problem in problems])
+    with pytest.raises(ValueError, match=message):
+        ProblemEnv(config.env_config)
+
+
+@pytest.mark.parametrize(
+    ("problems", "options", "mask"),
+    [
+        ([((10, 11, 12, 13, 14, 15), (0, 1, 2, 3, 4, 5), {11, 12, 13, 14})], {}, [0, 1, 1, 1, 1, 0]),
+        ([(*SWAPPED, {3, 4})], {}, [0, 0, 0, 1, 1, 0]),
+        ([((0, 1, 2, 3, 4, 5), (5, 1, 2, 3, 4, 0), {0, 3})], {}, [0, 0, 0, 1, 0, 0]),
+        ([(*IN_ORDER, {1, 2}), ((20, 21, 22, 23, 24, 25), (5, 4, 3, 2, 1, 0), {21, 22})], {}, [0, 1, 1, 0, 0, 0]),
+        ([((7, 9), (1, 4), {7, 9}, (1, 1), (0, 1, 2))], {}, [1, 1]),
+        (
+            [((0, 1, 2, 3, 4, 5, 6), (0, 0, 1, 2, 3, 4, 5), {3}, (0.5, 0.5, 1, 1, 1, 1, 1), (0, 1, 2, 3, 4, 5, 6, 7))],
+            {},
+            [0, 0, 0, 1, 0, 0, 0],
+        ),
+        (
+            [((0, 1, 2), (0, 1, 2), {1, 2}, *THREE_UNITS), ((0, 1, 2), (0, 1, 2), {1}, *THREE_UNITS, True)],
+            {},
+            [0, 1, 1, 0, 0, 0],
+        ),
+        ([REVERSED], {"feature_function": unit_rows}, [0, 1, 1, 1, 1, 0]),
+    ],
+    ids=[
+        "other_identifiers",
+        "swapped_units_not_allowed",
+        "swapped_unit_without_a_choice",
+        "second_problem_without_actions",
+        "fewer_units_than_cells",
+        "more_units_than_cells",
+        "two_interventions",
+        "unit_rows",
+    ],
+)
+def test_raster_training_builds_every_other_environment(problems, options, mask):
+    config = build_training_config(lambda: [raster_problem(*problem) for problem in problems], **options)
+    with closing(ProblemEnv(config.env_config)) as env:
+        observation, _ = env.reset(options={"problem_id": 0})
+        np.testing.assert_array_equal(observation["action_mask"], mask)
+
+
+def test_the_environment_itself_accepts_units_in_any_order():
+    with closing(AugurlEnv(raster_problem(*REVERSED))) as env:
+        observation, _ = env.reset()
+        np.testing.assert_array_equal(observation["action_mask"], [0, 1, 1, 1, 1, 0])
+
+
+def test_raster_training_refuses_a_generated_problem_and_keeps_the_episode(monkeypatch):
+    closed = []
+    monkeypatch.setattr(ReferenceEvaluator, "close", lambda evaluator: closed.append(evaluator))
+    variants = [(*IN_ORDER, {1, 2}), (*SWAPPED, {1, 2}), ((0, 2, 1, 3, 4, 5), (0, 1, 2, 3, 4, 5), {1, 2})]
+    built = []
+
+    def factory(scenario_id):
+        built.append(raster_problem(*variants[scenario_id]))
+        return built[-1]
+
+    env = ProblemEnv(build_training_config(scenario_factory=factory, scenario_ids=range(3)).env_config)
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
+        env.reset(options={"scenario_id": 1})
+    env.reset(options={"scenario_id": 0})
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
+        env.reset(options={"scenario_id": 1})
+    with pytest.raises(ValueError, match="^generated problem must match the raster shape and actions$"):
+        env.reset(options={"scenario_id": 2})
+    assert closed == [problem.evaluator for problem in built[1:]]
+    assert len(built) == 4
+    assert env.problem is built[0]
+    assert env.episode_number == 0
+    assert env.step(1)[2]
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
+        env.reset(options={"scenario_id": 1})
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 1)):
+        ProblemEnv(build_training_config(scenario_factory=factory, scenario_ids=(1, 0)).env_config)
 
 
 def test_million_ids_are_lazy_explicit_resets_and_completed_counts(monkeypatch):

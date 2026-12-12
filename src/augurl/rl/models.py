@@ -15,6 +15,11 @@ class RasterContextModule(TorchRLModule, ValueFunctionAPI):
     uses the mean across cells and the global vector. A signed logarithmic
     transform precedes conversion to the network's numeric type.
 
+    The score of the cell at row-major position i is the score of action
+    i, so a unit that action i can choose must be that cell. The
+    environment of a training configured by `build_training_config`
+    refuses a problem in which such a unit is another cell.
+
     `model_config["hidden"]` sets the width of the convolutions and heads
     (default 32). Inference, exploration and training all mask unavailable
     actions and invalid units. Do not sample from a terminal observation.

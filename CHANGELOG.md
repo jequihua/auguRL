@@ -4,6 +4,33 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.8.4
+
+12 December 2026.
+
+- **Unit order in raster training.** If you use
+  [`build_training_config`][augurl.rl.train.build_training_config] or
+  [`train_run`][augurl.rl.run_training.train_run] without a feature
+  function, the training environment checks unit order when it has one
+  action per grid cell and all actions belong to one intervention.
+  Each unit with an available choice must occupy the cell at its
+  action's row-major position. If the unit occupies another cell, the
+  environment raises `ValueError` and names the action and unit.
+  With no sampling worker, you receive that error. With sampling
+  workers, if the environment refuses a problem at construction, RLlib
+  logs the `ValueError` at level `ERROR` and you receive `IndexError`.
+  If a worker refuses a problem from a scenario factory at a later
+  reset, training continues without that problem and you receive no error.
+  Version 0.8.3 rated affected actions by the wrong cells. Retrain any
+  policy trained that way. You cannot continue a run on a fixed problem
+  with this mismatch in its old run folder. `Units(shape)` gives the
+  required order when every problem holds the same identifiers in the
+  same order. Training with unit rows, training from the command line
+  and [`AugurlEnv`][augurl.rl.env.AugurlEnv] itself are unchanged.
+- **The empty plan's score.** On the first launch of 0.8.4 in a run
+  folder from 0.8.3, the Python scorer recomputes the empty plan's
+  score and saves it.
+
 ## 0.8.3
 
 11 December 2026.
