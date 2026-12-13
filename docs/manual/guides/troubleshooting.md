@@ -16,6 +16,7 @@ next step. An ellipsis (`…`) stands for a path, count or other value.
 | `… of … iterations have finished; continue the run with --continue` | The launch stopped before the run reached its `iterations`, so the trainer did not judge the policy. | Resume with `--continue`. If a launch finishes no iteration, increase `hours` to cover startup and a whole iteration, or start a new run with a smaller `train_batch_size`. |
 | `run_folder must be new or empty: …` | The folder already contains files. Even a first launch that stopped during case preparation leaves files behind. | Choose a new or empty folder for a new run. To resume training in its original folder, use `--continue`. The same option retries a first launch that stopped during case preparation. |
 | `cannot continue: first_gains.json is missing from the run folder` | The run has finished iterations, but its folder no longer contains `first_gains.json`. | Restore the file from a copy, or start a new run in a new or empty folder. |
+| `Recomputing the empty-plan score (…).` | The Python reference scorer could not reuse the saved score. The message names the check that failed. | Let the calculation finish. If a worker scores the plan, check its log. Its warning may never reach the driver. |
 | `run_folder has no resumable training state` | You requested a continuation in a folder without the training lock file. | Set `run_folder` to the folder of the run you want to resume. For a new run, choose a new or empty folder and omit `--continue`. |
 | `cannot change … when continuing a run` | A setting fixed on the first launch differs in this launch. | Restore the named setting to its value in `settings.json`. To train with the new value, start a separate run. If the first launch stopped during case preparation, use a new or empty folder for the corrected setting. |
 | `num_env_runners is …, but the limit here is …: one fewer than the processors this process may use (…); lower it or set auto` | The requested workers would leave no processor for the main process. | Lower `num_env_runners` to the limit shown or set it to `auto`. |
@@ -34,6 +35,13 @@ next step. An ellipsis (`…`) stands for a path, count or other value.
 | `algorithm_options cannot set …: use the setting …` or `algorithm_options cannot set …: this training does not take it` | The option has its own setting, or the package keeps it fixed. | For the first message, use the [named setting](../reference/settings.md#the-training). For the second, remove the option. |
 | `with algorithm impala, minibatch_size must be a multiple of 50` | You set `algorithm: impala` with a `minibatch_size` that is not a multiple of 50. | Set `minibatch_size` to a multiple of 50, such as the default of 500. |
 | `static reward scale unavailable; use reward_scale='initial_objective'` | The objective cannot supply a static reward scale for this problem. | If the empty plan has a positive objective, choose `reward_scale: initial_objective` for a new run. For a problem of your own, you can instead supply a static scale in the objective. |
+
+You can expect a fresh empty-plan score after a change of package
+version, scoring recipe or landscape. For a file or checksum warning,
+check that the process can read `empty_reading.json` in the run folder.
+With a cutoff, it also needs the terms in `empty_reading.npy`. Each
+term gives one cell's contribution to the score. If the JSON file is missing,
+the scorer warns only when it finds the terms or `first_gains.json`.
 
 After a stopped launch, open its record in `summary.json`. If it has
 `ray_logs`, that path names the copy of Ray's logs in the run folder.

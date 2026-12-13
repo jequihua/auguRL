@@ -87,6 +87,7 @@ def main(argv=None):
 
 
 def _run(options):
+    training = False
     try:
         if options.command == "check":
             from augurl.rl.selftest import run_self_test
@@ -116,6 +117,7 @@ def _run(options):
                 from augurl.families.connectivity.graphab import graphab_paths
                 from augurl.rl.case_training import train_from_yaml
 
+                training = True
                 settings, summary = train_from_yaml(
                     options.settings,
                     run_folder=folder,
@@ -124,6 +126,7 @@ def _run(options):
                     java=java,
                     require_graphab=options.require_graphab,
                 )
+                training = False
                 folder = settings.run_folder
                 finished = summary.get("iterations", 0)
                 if finished < settings.iterations:
@@ -146,23 +149,40 @@ def _run(options):
                 require_graphab=options.require_graphab,
             )
     except Exception as error:
-        return _report(error)
+        return _report(error, training=training)
     return 0
 
 
-def _report(error):
+def _worker_context(error):
+    attached = getattr(error, "__notes__", ())
+    if not isinstance(attached, (list, tuple)):
+        return
+    notes = [note for note in attached if isinstance(note, str)]
+    traces = [note for note in notes if note.startswith("Raised on sampling worker ")]
+    for trace in traces:
+        print(trace.rstrip("\r\n"), file=sys.stderr)
+    for note in notes:
+        if note.startswith("Raised by reset ") and not any(note in trace.splitlines() for trace in traces):
+            print(note, file=sys.stderr)
+
+
+def _report(error, *, training=False):
     """Print an error for the user and return the exit status."""
     message = " ".join(str(error).splitlines()).strip()
-    if isinstance(error, TimeoutError):
-        status = _CONTINUE_LATER
+    status = 1
+    if training and isinstance(error, TimeoutError):
+        from augurl.rl.run_training import is_launch_limit
+
+        if is_launch_limit(error):
+            status = _CONTINUE_LATER
+    yaml = sys.modules.get("yaml")
+    expected = (ValueError, TypeError, RuntimeError, OSError) + ((yaml.YAMLError,) if yaml is not None else ())
+    if isinstance(error, expected):
+        _worker_context(error)
     else:
-        status = 1
-        yaml = sys.modules.get("yaml")
-        expected = (ValueError, TypeError, RuntimeError, OSError) + ((yaml.YAMLError,) if yaml is not None else ())
-        if not isinstance(error, expected):
-            # The package raises none of these for a user's input: show where the error came from.
-            traceback.print_exception(error, file=sys.stderr)
-            message = f"{type(error).__name__}: {message}" if message else ""
+        # The package raises none of these for a user's input: show where the error came from.
+        traceback.print_exception(error, file=sys.stderr)
+        message = f"{type(error).__name__}: {message}" if message else ""
     print(f"augurl: {message or type(error).__name__}", file=sys.stderr)
     return status
 

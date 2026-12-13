@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable, Hashable, Mapping, Sequence
+from contextlib import suppress
 from numbers import Integral
 from typing import Any, TypeVar, cast
 
@@ -31,6 +32,20 @@ def _unit_ids(problem: Problem) -> tuple[int, ...]:
     ids = problem.units.ids
     assert ids is not None
     return ids
+
+
+def _close_refused(problems, error):
+    """Release factory results while keeping the error that prevented their use."""
+    if isinstance(problems, Mapping):
+        problems = problems.values()
+    elif not isinstance(problems, Sequence):
+        problems = (problems,)
+    for problem in {id(p): p for p in problems if isinstance(p, Problem)}.values():
+        try:
+            problem.close()
+        except Exception as failure:
+            with suppress(Exception):
+                error.add_note(f"Closing a refused problem also failed: {type(failure).__name__}.")
 
 
 class AugurlEnv(gym.Env):
@@ -64,7 +79,8 @@ class AugurlEnv(gym.Env):
         IDs. For raster observations, problems must share the grid shape
         and ordered observation layers. Give each problem the same unit IDs
         to expose all its feasible choices in the raster action mask.
-        Omit when using a scenario factory.
+        If construction fails, the caller still owns these problems.
+        Otherwise, `close` closes them. Omit when using a scenario factory.
     feature_function : callable or None
         `feature_function(problem, score)` returns finite unit rows and a
         global vector of consistent widths. This mode supports varying
@@ -78,8 +94,10 @@ class AugurlEnv(gym.Env):
         Nonempty ordered IDs for the scenario factory. A range is sufficient.
     scenario_factory : callable or None
         Build a problem for a given ID. The first ID establishes the spaces.
-        On switching IDs, the environment closes the previous problem once
-        the replacement is ready.
+        The environment closes a rejected first problem or replacement.
+        On switching IDs, it closes the previous problem only after the
+        replacement passes validation. If that close fails, it tries to
+        close the replacement too and propagates the first error.
     scoring : str
         `"every_step"` scores each choice. With `"end_only"`, a step
         scores the plan only when `Problem.is_complete` is true. While
@@ -128,30 +146,46 @@ class AugurlEnv(gym.Env):
         self.reward_scale = reward_scale
         self.scenario_factory = scenario_factory
         self.problems: dict[Hashable, Problem]
-        if scenario_factory is not None:
-            if problems is not None or scenario_ids is None or not len(scenario_ids):
-                raise ValueError("scenario_factory requires nonempty scenario_ids and no fixed problems")
-            # Only one example is built to establish spaces. A range stays a
-            # range; generated problems are replaced, never cached by ID.
-            self.problems = {scenario_ids[0]: scenario_factory(scenario_ids[0])}
-        elif scenario_ids is not None:
-            raise ValueError("scenario_ids requires a scenario_factory")
-        elif isinstance(problems, Problem):
-            self.problems = {0: problems}
-        elif problems is not None and not isinstance(problems, Mapping):
-            self.problems = dict(enumerate(problems))
-        else:
-            # This fresh copy can hold equal keys of other types. Pyright infers only the input key types.
-            self.problems = cast(dict[Hashable, Problem], dict(problems or {}))
-        if not self.problems or not all(isinstance(p, Problem) for p in self.problems.values()):
-            raise ValueError("provide at least one core Problem")
-        for problem in self.problems.values():
-            self._reward_scale_for(problem)
-        self.problem_ids = scenario_ids if scenario_ids is not None else tuple(self.problems)
+        generated = None
+        try:
+            if scenario_factory is not None:
+                if problems is not None or scenario_ids is None or not len(scenario_ids):
+                    raise ValueError("scenario_factory requires nonempty scenario_ids and no fixed problems")
+                # Keep the first result even if registering its ID fails.
+                first_id = scenario_ids[0]
+                generated = scenario_factory(first_id)
+                self.problems = {first_id: generated}
+            elif scenario_ids is not None:
+                raise ValueError("scenario_ids requires a scenario_factory")
+            elif isinstance(problems, Problem):
+                self.problems = {0: problems}
+            elif problems is not None and not isinstance(problems, Mapping):
+                self.problems = dict(enumerate(problems))
+            else:
+                # This fresh copy can hold equal keys of other types. Pyright infers only the input key types.
+                self.problems = cast(dict[Hashable, Problem], dict(problems or {}))
+            if not self.problems or not all(isinstance(p, Problem) for p in self.problems.values()):
+                raise ValueError("provide at least one core Problem")
+            for problem in self.problems.values():
+                self._reward_scale_for(problem)
+            self.problem_ids = scenario_ids if scenario_ids is not None else tuple(self.problems)
+            self.feature_function = feature_function
+            self._build_spaces(max_units)
+        except BaseException as error:
+            _close_refused(generated, error)
+            raise
+        self.problem: Problem | None = None
+        self.problem_id: Hashable | None = None
+        self.score: Score | None = None
+        self.scenario_episodes = Counter()
+        self.dropped_episodes = Counter()
+        self.episode_score_requests = 0
+        self._episode_done = False
+
+    def _build_spaces(self, max_units: int | None):
         first = next(iter(self.problems.values()))
-        self.feature_function = feature_function
         self.shape = first.landscape.shape
-        if feature_function is None and any(p.landscape.shape != self.shape for p in self.problems.values()):
+        if self.feature_function is None and any(p.landscape.shape != self.shape for p in self.problems.values()):
             raise ValueError("all problems must have the same grid shape")
         names = sorted({name for p in self.problems.values() for name in p.interventions})
         first_ids = _unit_ids(first)
@@ -159,7 +193,7 @@ class AugurlEnv(gym.Env):
         if not self.actions:
             raise ValueError("no available action: the problems define no interventions")
         self.account_names = tuple(sorted({name for p in self.problems.values() for name in p.budget.limits}))
-        if feature_function is None:
+        if self.feature_function is None:
             if max_units is not None:
                 raise ValueError("max_units requires a feature function")
             self._raster_layer_names = tuple(first.landscape.observation_layers)
@@ -197,13 +231,6 @@ class AugurlEnv(gym.Env):
                     "unit_valid_mask": spaces.Box(0, 1, (self.max_units,), np.float32),
                 }
             )
-        self.problem: Problem | None = None
-        self.problem_id: Hashable | None = None
-        self.score: Score | None = None
-        self.scenario_episodes = Counter()
-        self.dropped_episodes = Counter()
-        self.episode_score_requests = 0
-        self._episode_done = False
 
     def _reward_scale_for(self, problem):
         if self.reward_scale == "initial_objective":
@@ -345,39 +372,29 @@ class AugurlEnv(gym.Env):
         options = options or {}
         scoring = options.get("scoring", self.scoring)
         validate_scoring_settings(scoring, self.reward_scale)
-        if "scenario_id" in options or "problem_id" in options:
-            # Gymnasium options carry the caller's ID, which can equal a key of another type.
-            problem_id: Any = options.get("scenario_id", options.get("problem_id"))
-            if "problem_id" in options and options["problem_id"] != problem_id:
-                raise ValueError("scenario_id and problem_id disagree")
-            if problem_id not in self.problem_ids:
-                raise ValueError(f"unknown problem ID: {problem_id!r}")
-        else:
-            problem_id = self.problem_ids[int(self.np_random.integers(len(self.problem_ids)))]
+        problem_id = self._select_problem_id(options)
         generated = problem_id not in self.problems
         if generated:
             assert self.scenario_factory is not None
             problem = self.scenario_factory(problem_id)
-            try:
-                self._validate_generated_problem(problem)
-                scale = self._reward_scale_for(problem)
-                observation = self._observation(problem, problem.initial_score)
-                if not observation["action_mask"].any():
-                    raise ValueError(f"problem {problem_id!r} has no available action; cannot start an episode")
-            except BaseException:
-                if isinstance(problem, Problem):
-                    problem.close()
-                raise
         else:
             problem = self.problems[problem_id]
+        try:
+            if generated:
+                self._validate_generated_problem(problem)
             scale = self._reward_scale_for(problem)
             observation = self._observation(problem, problem.initial_score)
-        if not observation["action_mask"].any():
-            raise ValueError(f"problem {problem_id!r} has no available action; cannot start an episode")
-        if generated:
-            for previous in self.problems.values():
-                previous.close()
-            self.problems = {problem_id: problem}
+            if not observation["action_mask"].any():
+                raise ValueError(f"problem {problem_id!r} has no available action; cannot start an episode")
+            if generated:
+                replacement = {problem_id: problem}
+                for previous in self.problems.values():
+                    previous.close()
+                self.problems = replacement
+        except BaseException as error:
+            if generated and isinstance(problem, Problem) and all(problem is not p for p in self.problems.values()):
+                _close_refused(problem, error)
+            raise
         self.problem, self.problem_id, self.score = problem, problem_id, problem.initial_score
         self._episode_scoring = scoring
         self._episode_reward_scale = scale
@@ -387,6 +404,17 @@ class AugurlEnv(gym.Env):
             name = next(iter(problem.interventions))
             self.actions = tuple((name, unit_id) for unit_id in _unit_ids(problem))
         return observation, {"problem_id": problem_id}
+
+    def _select_problem_id(self, options: dict[str, Any]) -> Any:
+        if "scenario_id" not in options and "problem_id" not in options:
+            return self.problem_ids[int(self.np_random.integers(len(self.problem_ids)))]
+        # Gymnasium options carry the caller's ID, which can equal a key of another type.
+        problem_id: Any = options.get("scenario_id", options.get("problem_id"))
+        if "problem_id" in options and options["problem_id"] != problem_id:
+            raise ValueError("scenario_id and problem_id disagree")
+        if problem_id not in self.problem_ids:
+            raise ValueError(f"unknown problem ID: {problem_id!r}")
+        return problem_id
 
     def _validate_generated_problem(self, problem):
         if not isinstance(problem, Problem):

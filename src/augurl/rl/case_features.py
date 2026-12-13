@@ -21,7 +21,7 @@ from uuid import uuid4
 import numpy as np
 
 from augurl import __version__
-from augurl.families.connectivity.adapter import ReferenceEvaluator
+from augurl.families.connectivity.adapter import ReferenceEvaluator, _warn_recompute
 from augurl.families.connectivity.features import RestorationFeatures
 from augurl.families.connectivity.graphab import graphab_paths
 from augurl.io import config, load_problem
@@ -103,26 +103,53 @@ def _save_empty_reading(run_folder, problem):
     write_json(run_folder / _EMPTY_READING, record)
 
 
+def _read_terms(saved):
+    terms = np.load(io.BytesIO(saved), allow_pickle=False)
+    if terms.ndim != 1 or terms.dtype != np.float64 or not np.isfinite(terms).all() or (terms < 0).any():
+        raise ValueError("invalid empty-plan terms")
+    return terms
+
+
+def _load_empty_reading(run_folder, scorer):
+    """Load a compatible reading and return the reason for any refusal."""
+    try:
+        data = (run_folder / _EMPTY_READING).read_bytes()
+    except FileNotFoundError:
+        if (run_folder / _EMPTY_TERMS).exists() or (run_folder / "first_gains.json").exists():
+            return "unreadable record"
+        return None
+    record = json.loads(data)
+    if record.pop("sha256") != _record_sha256(record):
+        return "record checksum mismatch"
+    if record["version"] != __version__:
+        return "package version changed"
+    if record["scorer"] != json.loads(json.dumps(dict(scorer.settings))):
+        return "scoring recipe changed"
+    if record.get("terms") is not bool(scorer.min_probability):
+        return "missing or invalid terms"
+    terms = None
+    if record["terms"]:
+        try:
+            saved = (run_folder / _EMPTY_TERMS).read_bytes()
+            if hashlib.sha256(saved).hexdigest() != record["terms_sha256"]:
+                return "terms checksum mismatch"
+            terms = _read_terms(saved)
+        except Exception:
+            return "missing or invalid terms"
+    scorer._remember(record, terms)
+    return None
+
+
 def _remember_empty_reading(run_folder, scorer):
-    """Give the scorer the run's saved reading of the empty plan if this version saved it with this recipe."""
+    """Offer the saved score only to the exact reference scorer. A failed read costs one fresh score."""
     if type(scorer) is not ReferenceEvaluator:
         return
     try:
-        record = json.loads((run_folder / _EMPTY_READING).read_bytes())
-        if record.pop("sha256") != _record_sha256(record):
-            return
-        if record["version"] != __version__ or record["scorer"] != json.loads(json.dumps(dict(scorer.settings))):
-            return
-        terms = None
-        if record["terms"]:
-            saved = (run_folder / _EMPTY_TERMS).read_bytes()
-            if hashlib.sha256(saved).hexdigest() != record["terms_sha256"]:
-                return
-            terms = np.load(io.BytesIO(saved), allow_pickle=False)
-        scorer._remember(record, terms)
+        reason = _load_empty_reading(run_folder, scorer)
     except Exception:
-        # The record only spares a score. If its files cannot be read or are not as saved, the scorer computes.
-        return
+        reason = "unreadable record"
+    if reason:
+        _warn_recompute(reason)
 
 
 def _load_training_problem(settings, run_folder=None, identity=None):
@@ -232,6 +259,23 @@ def _held_interrupt():
             signal.raise_signal(signal.SIGINT)
 
 
+def _collect_first_gains(pending, objectives, count, held):
+    """Put each child's results back in action order, stopping at an error or interrupt."""
+    while pending and not held:
+        for process, (index, output, errors) in list(pending.items()):
+            status = process.poll()
+            if status is None:
+                continue
+            del pending[process]
+            if status != 0 or not output.is_file():
+                lines = errors.read_text(encoding="utf-8", errors="replace").splitlines()
+                last = lines[-1] if lines else ""
+                raise RuntimeError(f"a process that scores the first gains failed with status {status}: {last}")
+            objectives[index::count] = pickle.loads(output.read_bytes())
+        if pending:
+            time.sleep(0.05)
+
+
 def _score_in_processes(factory, actions, count, folder):
     started = time.perf_counter()
     environment = dict(
@@ -267,19 +311,7 @@ def _score_in_processes(factory, actions, count, folder):
                     )
                     cleanup.callback(_stop_gain_process, process)
                     pending[process] = (index, output, errors)
-            while pending and not held:
-                for process, (index, output, errors) in list(pending.items()):
-                    status = process.poll()
-                    if status is None:
-                        continue
-                    del pending[process]
-                    if status != 0 or not output.is_file():
-                        lines = errors.read_text(encoding="utf-8", errors="replace").splitlines()
-                        last = lines[-1] if lines else ""
-                        raise RuntimeError(f"a process that scores the first gains failed with status {status}: {last}")
-                    objectives[index::count] = pickle.loads(output.read_bytes())
-                if pending:
-                    time.sleep(0.05)
+            _collect_first_gains(pending, objectives, count, held)
             seconds = time.perf_counter() - started
         except BaseException as error:
             try:

@@ -1,5 +1,6 @@
 """Fixed-grid patch membership, distances and scorer settings."""
 
+from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -139,3 +140,40 @@ def test_exact_block_addition_returns_full_score_and_all_remaining_actions():
         assert evaluator.affected_actions(problem, chosen, remaining) == remaining
     finally:
         problem.close()
+
+
+@pytest.mark.parametrize(("reach", "recheck"), [(1.6, True), (1.60016, True), (1.59984, False)])
+def test_pixel_recheck_at_twice_the_reach_after_32_steps(reach, recheck):
+    landscape = connectivity_landscape([[0] * 33], [[0.1] * 33], 1)
+    evaluator = ReferenceEvaluator(Kernel(reach, 0.5), min_probability=0.5)
+    problem = Problem(
+        landscape, Units(landscape.shape), {"restore": Restore({0, 32}, 0.1)}, Budget({"selections": 2}), evaluator
+    )
+    with closing(problem):
+        chosen, other = ("restore", 0), ("restore", 32)
+        assert problem.available_actions(Plan()) == (chosen, other)
+        # Adding 0.1 along the path can give 3.2000000000000015 instead of 3.2.
+        assert evaluator.affected_actions(problem, chosen, (other,)) == ((other,) if recheck else ())
+
+
+def test_local_block_updates_use_the_full_scores_area_on_a_fractional_grid():
+    habitat = np.array([[1, 0, 0, 0, 1, 0, 1]], bool)
+    landscape = connectivity_landscape(habitat, np.where(habitat, 1, 4), 1.1)
+    evaluator = ReferenceEvaluator(ConnectivityRecipe(2, 0.5, patches="block", block_size=2, min_probability=0.1))
+    problem = Problem(
+        landscape, Units(landscape.shape), {"restore": Restore({1, 2, 3}, 1)}, Budget({"selections": 3}), evaluator
+    )
+    with closing(problem):
+        previous = problem.initial_score
+        for unit_id in (1, 2, 3):
+            plan = problem.apply(previous.plan, ("restore", unit_id))
+            updated = problem.score(plan, previous=previous)
+            full = problem.score(plan, use_cache=False)
+            if unit_id == 1:
+                assert updated.indicators.route == "reference-local"
+            assert full.indicators.domain_area == habitat.size * 1.1**2
+            assert full.indicators.domain_area != updated.state.domain_area
+            assert updated.indicators.domain_area == full.indicators.domain_area
+            assert updated.indicators.values == full.indicators.values
+            assert updated.indicators.error_bounds == full.indicators.error_bounds
+            previous = updated

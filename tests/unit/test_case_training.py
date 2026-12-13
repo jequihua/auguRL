@@ -185,6 +185,7 @@ def test_linux_ray_socket_root_is_independent_of_long_run_folder(tmp_path):
         ) as allocate,
         patch("augurl.rl.train.shutil.rmtree") as cleanup,
         patch("augurl.rl.train.ray") as ray,
+        patch("augurl.rl.train.check_local_node"),
         patch("augurl.rl.train.training_storage") as storage,
     ):
         ray.is_initialized.return_value = False
@@ -220,6 +221,7 @@ def test_failed_training_names_retained_ray_logs(tmp_path, tmp_path_factory):
         patch("augurl.rl.train.tempfile.gettempdir", return_value=str(parent)),
         patch("augurl.rl.train.tempfile.mkdtemp", return_value=str(runtime)),
         patch("augurl.rl.train.ray") as ray,
+        patch("augurl.rl.train.check_local_node"),
         patch("augurl.rl.train.training_storage"),
         patch("augurl.rl.run_training.training_session", failing_session),
     ):

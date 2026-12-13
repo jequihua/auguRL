@@ -2,17 +2,25 @@
 
 ## Program Options and Exit Codes
 
-`python -m augurl` exits with code `0` on success, `1` if the command
-fails while running, `2` if the parser rejects the arguments and `75` if
-a time limit, `start_timeout_s` or `sample_timeout_s`, or the deadline
-set by `hours` stopped a launch of `train` before the run reached its
-`iterations`; continue such a run with `--continue`.
-Errors go to standard error on one line beginning with `augurl:`. For an
-error that the package does not raise for a user's input, such as
-`KeyError`, Python's traceback comes first and the line names the type
-of the error. A launch that cannot stop itself at a time limit or the
-deadline prints no such line: Python prints the stack of each thread,
-as [Troubleshooting](../guides/troubleshooting.md) describes.
+Use the exit code of `python -m augurl` to decide whether to continue a run.
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The command succeeded. |
+| `1` | The command failed. This includes a file timeout, a timeout reported by a sampling worker or a timeout while judging. |
+| `2` | The parser rejected the arguments. |
+| `75` | Training has iterations left after reaching `start_timeout_s`, `sample_timeout_s` or the time allowance set by `hours`. Continue with `--continue`. |
+
+Retry a job automatically only on `75`. A timeout while judging also
+returns `1` when `train` calls the judge after the last iteration.
+
+The final error line on standard error begins with `augurl:`. Look
+above it for the sampling worker's traceback and the reset number,
+worker index and problem ID when available. For an unexpected error
+such as `KeyError`, Python prints the traceback first and the final
+line names the error type. If the launch cannot stop itself and Python
+ends the process, you may see only the stacks of the threads, as
+[Troubleshooting](../guides/troubleshooting.md) describes.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -23,8 +31,10 @@ as [Troubleshooting](../guides/troubleshooting.md) describes.
 
 Train a restoration policy, then judge its last saved checkpoint.
 While it trains, it prints a line with the time for each stage on standard
-error. When the run has not reached its `iterations`, it skips judging,
-says how many iterations have finished and exits with code `75`.
+error. If the launch runs out of `hours` with iterations left, it
+skips judging, reports how many iterations have finished and exits
+with code `75`. If a start or sampling limit expires, it prints the
+timeout message and exits with the same code.
 
 ```text
 usage: python -m augurl train [-h] [--run-folder RUN_FOLDER] [--continue]

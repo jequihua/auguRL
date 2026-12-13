@@ -1,6 +1,7 @@
-"""Carry an error raised on a sampling worker to the process that trains."""
+"""Keep a session's worker reports across replacements of sampling workers."""
 
 import traceback
+from collections import Counter, defaultdict
 from contextlib import ContextDecorator, contextmanager, suppress
 from functools import wraps
 
@@ -12,11 +13,14 @@ _STORE_NAME = "augurl-worker-errors"
 
 
 class WorkerErrors:
-    """A Ray actor of one training session that keeps the first error its sampling workers report."""
+    """Keep the first worker error and the completions reported by direct training."""
 
     def __init__(self):
         self.first = None
         self.taken = False
+        self.completed = defaultdict(Counter)
+        self.dropped = defaultdict(Counter)
+        self.next_draw = {}
 
     def loaded(self, config):
         """Return once Ray has loaded the configuration in this process, as each sampling worker has to."""
@@ -31,6 +35,34 @@ class WorkerErrors:
             return None
         self.taken = True
         return self.first
+
+    def complete(self, runner, scenario, number, failed):
+        self.completed[runner][scenario] += 1
+        if failed:
+            self.dropped[runner][scenario] += 1
+        # Gymnasium can return a NumPy scalar in the final step's info.
+        self.next_draw[runner] = int(number) + 1
+
+    def next_episode(self, runner):
+        return self.next_draw.get(runner, 0)
+
+    def snapshot(self, workers):
+        """Include every configured worker in one turn of this serial actor."""
+        return [
+            {
+                "runner": index,
+                "completed": dict(self.completed.get(index, {})),
+                "dropped": dict(self.dropped.get(index, {})),
+            }
+            for index in range(1, workers + 1)
+        ]
+
+
+def worker_store():
+    """Look up the session's actor. Lost counts must end direct training."""
+    if not ray.is_initialized():
+        raise RuntimeError("no Ray runtime for the training session's worker reports")
+    return ray.get_actor(_STORE_NAME)
 
 
 class _WorkerReport(BaseException):
@@ -120,9 +152,9 @@ def raise_worker_error_in_context(cause=None):
 def _report(error, runner_index):
     """Send the error to the training session. A report that fails leaves the error as it is."""
     try:
-        if not runner_index or not ray.is_initialized():
+        if not runner_index:
             return
-        store = ray.get_actor(_STORE_NAME)
+        store = worker_store()
         try:
             pickled = cloudpickle.dumps(error)  # pyright: ignore[reportPrivateImportUsage]  # Ray's stubs omit it.
         except Exception:
@@ -153,11 +185,8 @@ def raise_worker_error(cause=None):
         The worker's error, with its traceback on the worker as a note. `RuntimeError` with the error's type and
         message when the error itself cannot be sent between processes.
     """
-    if not ray.is_initialized():
-        # Looking for the actor would start a runtime.
-        return
     try:
-        report = ray.get(ray.get_actor(_STORE_NAME).take.remote())
+        report = ray.get(worker_store().take.remote())
     except Exception:
         # No session of this package trains, or its actor is gone: there is nothing to add to what happened.
         return

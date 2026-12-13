@@ -146,10 +146,41 @@ use a run folder of your own. In `summary.json`, `checkpoint` names the
 last policy's folder relative to the run folder. Load it with RLlib's
 `RLModule.from_checkpoint`.
 
+## If a Sampling Worker Stops
+
+For remote workers, put your family and its problem factory in a
+module each worker can import. If a worker cannot import it, training
+ends with Ray's error naming the module. If scoring fails after a
+choice, the trainer drops that episode. If a worker reports another Python error,
+training ends with that error and a note gives the worker's traceback.
+Check that your own exception classes survive pickling. If the driver
+cannot reconstruct an exception, you get a `RuntimeError` with its type
+and message. If the process ends without a report, RLlib may replace
+it, but you cannot rely on receiving the error.
+
+If you use [`training_session`][augurl.rl.train.training_session] directly
+with remote workers, keep the standard callback from
+[`build_training_config`][augurl.rl.train.build_training_config] to
+count episodes across replacements. Each worker sends one extra
+message per completed episode and waits for confirmation. A replacement
+starts at draw zero if the session has no record for that worker.
+Otherwise it takes the draw after the last recorded episode. An
+interrupted draw can repeat, and two draws can pick the same scenario.
+These counts belong to the running algorithm. A separate algorithm
+built from an RLlib checkpoint reads counts from its own workers,
+even on the same Ray node.
+
+Read `scenario_sampling` in the result of `Algorithm.train` for the
+counts by worker and scenario. Two drops in 40 recorded completions
+meet the default five per cent limit. Five in 80 exceed it and raise
+`DroppedEpisodeLimit`. The call also fails if it cannot read the counts
+or the iteration has no positive, finite count of sampled steps.
+IMPALA can sample without updating the policy in that iteration.
+
 ## Limits for a Family of Your Own
 
 - **Training and judging.** The `train` and `judge` commands work with connectivity cases. Train another family from Python. The package has no judging procedure for that family, so load the policy and score its plans in your own code.
-- **Sampling workers.** The tests train the tile family with zero sampling workers, with two in one test and with 17 in another. For remote workers, put the family and its problem-building function in a module each worker can import. If a worker cannot import that module, training ends with Ray's error, which names the module. A scorer that fails after a choice drops that episode. Any other error that your family raises on a worker ends training with that error, and a note on the error holds the traceback from the worker. An error class of your own must survive pickling for that: one whose `__init__` takes other arguments than the message arrives as a `RuntimeError` that gives its type and message.
+- **Sampling workers.** The tests train the tile family with zero sampling workers, with two in one test and with 17 in another.
 - **Raster inputs.** The tile grid comes from lists. To read your own layers and candidate polygons from a case folder, use [`load_case`][augurl.io.load_case]. Supply each layer's name and a function to build the landscape from the rasters and cell width. Use one `<case>_<layer>.tif` per layer.
 - **Greedy checkpoints.** With the tile objective you can run [`greedy_local`][augurl.solve.greedy_local] in one go. Asking it to save or continue gives `cannot identify this objective for a greedy checkpoint`. It recognises the package's weighted sum and designation shortfall objectives for checkpoints.
 - **Other interventions.** If setting layer values cannot express your choice, derive a class from [`Intervention`][augurl.core.interventions.Intervention]. The connectivity family's [`Restore`][augurl.families.connectivity.landscape.Restore] shows how a choice can change habitat and resistance together.

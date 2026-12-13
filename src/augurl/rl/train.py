@@ -24,10 +24,10 @@ from ray.rllib.core.rl_module.rl_module import RLModuleSpec
 from augurl.io.config import MAX_ENV_RUNNERS, LogLevel, validate_sample_timeout
 from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
 
-from .callbacks import DropFailedEpisodes, EvaluationFailed, runner_episode_counts
-from .env import AugurlEnv, _EpisodeInfo, validate_scoring_settings
+from .callbacks import DropFailedEpisodes, EvaluationFailed, _SessionEpisodes, runner_episode_counts
+from .env import AugurlEnv, _close_refused, _EpisodeInfo, validate_scoring_settings
 from .models import RasterContextModule, UnitScorerModule
-from .ray_compat import training_storage, windows_ray_start_ports
+from .ray_compat import check_local_node, training_storage, windows_ray_start_ports
 from .sampling import scenario_id_at
 from .worker_errors import ReportingEnvRunner, deliver_worker_errors, raise_worker_error_in_context, reporting_block
 
@@ -44,6 +44,9 @@ def ray_work_directory(run_directory):
 class ProblemEnv(AugurlEnv):
     """One scenario per (run seed, runner index, zero-based reset number).
 
+    The environment owns the problems its factories return. If construction
+    fails, it tries to close each distinct problem once.
+
     A failed scoring call ends the episode at its last successful step, with
     indicators and objective from the last scored plan. NaN is
     an explicitly unscored transport marker, never a learned reward: this env
@@ -59,17 +62,26 @@ class ProblemEnv(AugurlEnv):
         self.runner_index = getattr(config, "worker_index", 0)
         self.episode_number = -1
         factory = config.get("problem_factory")
-        super().__init__(
-            factory() if factory is not None else None,
-            feature_function=config.get("feature_function"),
-            max_units=config.get("max_units"),
-            scenario_factory=config.get("scenario_factory"),
-            scenario_ids=config.get("scenario_ids"),
-            scoring=config.get("scoring", DEFAULT_SCORING),
-            reward_scale=config.get("reward_scale", DEFAULT_REWARD_SCALE),
-        )
-        for problem in self.problems.values():
-            self._check_raster_units(problem)
+        owned = factory() if factory is not None else None
+        try:
+            super().__init__(
+                owned,
+                feature_function=config.get("feature_function"),
+                max_units=config.get("max_units"),
+                scenario_factory=config.get("scenario_factory"),
+                scenario_ids=config.get("scenario_ids"),
+                scoring=config.get("scoring", DEFAULT_SCORING),
+                reward_scale=config.get("reward_scale", DEFAULT_REWARD_SCALE),
+            )
+            # AugurlEnv handles the first generated problem until its constructor returns.
+            owned = self.problems
+            for problem in self.problems.values():
+                self._check_raster_units(problem)
+        except BaseException as error:
+            if owned is not None:
+                # Once registered, use our copy. A feature function can change the factory's collection.
+                _close_refused(getattr(self, "problems", owned), error)
+            raise
         self._pending_empty_plan_scores = len(self.problems) if factory is not None else 0
 
     def _check_raster_units(self, problem):
@@ -278,15 +290,17 @@ def build_training_config(
 
     Each sampling worker uses one environment and one computation thread.
     Sampling collects complete episodes and drops those that fail during
-    scoring. Supply one of the two problem factories. A sampling worker
-    reports an error that its code raises to `training_session`, which
-    ends the training with that error.
+    scoring. Supply one of the two problem factories. A Python error
+    reported by a sampling worker ends training with that error.
+    Use `training_session` with the standard callback to count completed
+    episodes across replacements of remote workers.
 
     Parameters
     ----------
     problem_factory : callable or None
         Zero-argument factory returning the fixed problem, sequence or
-        mapping accepted by `AugurlEnv`.
+        mapping accepted by `AugurlEnv`. The training environment takes
+        ownership even if it rejects the problems.
     num_env_runners : int
         Remote sampling workers, from 0 to 4096. Zero samples locally.
     seed : int
@@ -436,6 +450,12 @@ def build_training_config(
     return config
 
 
+def _session_config(config):
+    if not config.num_env_runners or getattr(config, "callbacks_class", None) is not DropFailedEpisodes:
+        return config
+    return config.copy(copy_frozen=False).callbacks(_SessionEpisodes)
+
+
 @deliver_worker_errors
 @contextmanager
 def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=None):
@@ -446,8 +466,8 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
     the algorithm, whose stop would wait for every sampling worker.
     Restore the process's thread and environment settings.
 
-    An error that code raises on a sampling worker ends the session with
-    that error, as it would without workers: an error of the problem
+    A Python error reported by a sampling worker ends the session with
+    that error. This can be an error of the problem
     factory, the environment, the feature function, the policy module or
     a callback. The session raises it when the algorithm is built, and
     `Algorithm.train` raises it when a worker is back or the iteration
@@ -459,8 +479,27 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
     dropped. With sampling workers, a process of Ray loads the
     configuration before the algorithm is built; if it cannot, as when
     a factory lies in a module that only the main process can import,
-    the session raises Ray's error. RLlib starts a worker again whose
-    process ended without a Python error, and training goes on.
+    the session raises Ray's error. If a process ends without a report,
+    RLlib may replace it. The session cannot recover an unreported error.
+
+    With remote workers and the standard `DropFailedEpisodes` callback,
+    each worker sends one extra message per completed episode and waits
+    for the session to record it. A replacement resumes at the next
+    draw after that worker's last recorded completion, or at zero if
+    there was none. An interrupted draw can repeat. The session copies
+    the configuration and leaves the caller's configuration unchanged.
+    Evaluation workers do not share the training counts or draws.
+    A separate algorithm built from a saved checkpoint uses the
+    ordinary callback and reads counts from its own current workers.
+
+    Each `Algorithm.train` result gives the counts by worker and scenario
+    in `scenario_sampling`. These counts include earlier workers and can
+    include episodes still on their way to the learner. A dropped episode
+    counts as both completed and dropped. After checking for worker errors,
+    the callback raises `DroppedEpisodeLimit` above `max_drop_fraction`,
+    then checks for a positive finite number of sampled steps. A missing
+    count or an empty sample fails the call. IMPALA can sample without a
+    learner update. A failure need not undo an update already made.
 
     Parameters
     ----------
@@ -483,8 +522,9 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
     Raises
     ------
     RuntimeError
-        Ray already has an initialised runtime in this process, or the
-        Windows temporary folder path is longer than 108 characters. Also
+        Ray already has an initialised runtime in this process, its local
+        node is missing, the driver joined a different node, or the Windows
+        temporary folder path is longer than 108 characters. Also
         an error of a sampling worker that cannot be sent between
         processes; the message gives its type and message.
     ray.exceptions.RayError
@@ -523,6 +563,8 @@ def training_session(config, temp_dir, *, log_to_driver=False, on_runtime_error=
                         # Ray would hold this call, with no limit, until a worker for every processor has registered.
                         _system_config={"prestart_worker_first_driver": False},
                     )
+                check_local_node(ray.get_runtime_context().get_node_id())
+                config = _session_config(config)
                 with reporting_block(config):
                     algo = config.algo_class(config=config, storage=training_storage(directory))
                     # RLlib goes on without a worker that failed while it was built.

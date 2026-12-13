@@ -222,6 +222,24 @@ def test_undelivered_episodes_are_finished_minus_delivered_in_each_round(case_ru
         assert result["scenario_sampling"]["undelivered"] == undelivered
 
 
+def test_late_replies_can_make_the_delivery_difference_negative(case_run):
+    algorithm, driver, _ = case_run
+    worker = CaseTrainingCallbacks()
+    for iteration, (finished, total, difference) in enumerate([(3, 3, 1), (1, 4, -1)], start=1):
+        for _ in range(finished):
+            worker.on_episode_end(env_runner=None, episode=episode([1.0]))
+        returns = {"count": 2, "dropped": 0, "steps": 2, "min": 1, "sum": 2, "max": 1}
+        result = {
+            "env_runners": {"case_returns": returns, "num_env_steps_sampled": 2},
+            "fault_tolerance": {"num_env_runners_dropped_lifetime": 0},
+        }
+        driver.on_train_result(algorithm=algorithm, result=result)
+        row = iteration_record(result, iteration, 0.25)
+        assert row["returned_episodes"] == 2
+        assert row["undelivered_episodes_iteration"] == difference
+        assert row["episodes"] == total
+
+
 @pytest.mark.parametrize(
     "spacing, seed, launch, expected",
     [

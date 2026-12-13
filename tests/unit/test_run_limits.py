@@ -100,9 +100,17 @@ def _slow_cleanup(monkeypatch, train_hook, seconds):
     monkeypatch.setattr(run_training, "training_session", session)
 
 
-def test_iteration_limit_ends_the_launch(tmp_path, launch):
+def _check_limit_status(error, train_command, monkeypatch, capsys):
+    assert type(error) is TimeoutError
+    for failure, status in [(error, 75), (TimeoutError(str(error)), 1)]:
+        monkeypatch.setattr(case_training, "_train_case", Mock(side_effect=failure))
+        assert main(train_command) == status
+        assert capsys.readouterr().err.splitlines() == [f"augurl: {error}"]
+
+
+def test_iteration_limit_ends_the_launch(tmp_path, launch, train_command, monkeypatch, capsys):
     calls = iter((lambda: None, _wait_for_the_limit))
-    with pytest.raises(TimeoutError, match=r"^sample_timeout_s: iteration 2 did not finish within 1 seconds"):
+    with pytest.raises(TimeoutError, match=r"^sample_timeout_s: iteration 2 did not finish within 1 seconds") as caught:
         launch(lambda: next(calls)(), sample_timeout_s=1)
     folder = tmp_path / "run"
     summary = json.loads((folder / "summary.json").read_bytes())
@@ -110,19 +118,21 @@ def test_iteration_limit_ends_the_launch(tmp_path, launch):
     assert json.loads((folder / "iterations/0001.json").read_bytes())["limit_seconds"] == 1.0
     assert summary["status"] == "failed"
     assert summary["stop_reason"] == "TimeoutError"
+    _check_limit_status(caught.value, train_command, monkeypatch, capsys)
 
 
-def test_start_limit_ends_the_launch(tmp_path, launch):
+def test_start_limit_ends_the_launch(tmp_path, launch, train_command, monkeypatch, capsys):
     started = time.monotonic()
     with pytest.raises(
         TimeoutError, match=r"^start_timeout_s: Ray and the sampling workers were not ready after 1 seconds"
-    ):
+    ) as caught:
         launch(start_hook=_wait_for_the_limit, start_timeout_s=1)
     assert time.monotonic() - started < 3
     summary = json.loads((tmp_path / "run/summary.json").read_bytes())
     assert summary["status"] == "failed"
     assert summary["stop_reason"] == "TimeoutError"
     assert summary["launches"][-1]["start_limit_seconds"] == 1.0
+    _check_limit_status(caught.value, train_command, monkeypatch, capsys)
 
 
 @pytest.mark.parametrize(("stage", "lost_iteration"), [("start", None), ("iteration", 1)])
@@ -270,6 +280,7 @@ def test_session_stops_the_algorithm_unless_interrupted(tmp_path, tmp_path_facto
     ray = Mock()
     ray.is_initialized.return_value = False
     monkeypatch.setattr(train, "ray", ray)
+    monkeypatch.setattr(train, "check_local_node", Mock())
     monkeypatch.setattr(train, "training_storage", Mock())
     parent = tmp_path_factory.mktemp("t")
     runtime = parent / "ray"
@@ -296,7 +307,7 @@ def train_command(tmp_path):
 @pytest.mark.parametrize(
     ("error", "status", "last", "trace"),
     [
-        (TimeoutError("iteration limit"), 75, "augurl: iteration limit", False),
+        (TimeoutError("iteration limit"), 1, "augurl: iteration limit", False),
         (TypeError("producer must be reference"), 1, "augurl: producer must be reference", False),
         (yaml.YAMLError("bad\nindent"), 1, "augurl: bad indent", False),
         (KeyError("env_runners"), 1, "augurl: KeyError: 'env_runners'", True),
@@ -312,6 +323,40 @@ def test_cli_exit_status_and_last_line(train_command, monkeypatch, capsys, error
         assert lines[-1] == last
     else:
         assert lines == [last]
+
+
+@pytest.mark.parametrize("command", ["train", "train_then_judge", "judge"])
+def test_file_timeouts_do_not_request_continuation(train_command, monkeypatch, capsys, command):
+    timeout = TimeoutError("file unavailable")
+    training = Mock(side_effect=timeout) if command == "train" else Mock(return_value={"iterations": 1})
+    judge = Mock(side_effect=timeout)
+    monkeypatch.setattr(case_training, "_train_case", training)
+    monkeypatch.setattr(case_judging, "judge_case", judge)
+    assert main(["judge", train_command[-1]] if command == "judge" else train_command) == 1
+    assert training.called == (command != "judge")
+    assert judge.called == (command != "train")
+    assert capsys.readouterr().err.splitlines() == ["augurl: file unavailable"]
+
+
+@pytest.mark.parametrize("kind", [ValueError, TypeError, RuntimeError, OSError, TimeoutError])
+@pytest.mark.parametrize("context", ["reset", "worker_with_reset", "worker_without_reset", "worker"])
+def test_cli_shows_worker_context_before_the_last_line(train_command, monkeypatch, capsys, kind, context):
+    error = kind("missing\nlayer")
+    error.add_note("unrelated note")
+    reset = "Raised by reset 4 of runner 2, for the problem 'west'."
+    trace = ["Raised on sampling worker 2:", "Traceback (most recent call last):", f"{kind.__name__}: missing", "layer"]
+    if context != "worker":
+        error.add_note(reset)
+    if context == "worker_with_reset":
+        trace.append(reset)
+    if context != "reset":
+        error.add_note("\n".join(trace) + "\n")
+    monkeypatch.setattr(case_training, "_train_case", Mock(side_effect=error))
+    assert main(train_command) == 1
+    expected = [] if context == "reset" else trace
+    if context in ("reset", "worker_without_reset"):
+        expected = [*expected, reset]
+    assert capsys.readouterr().err.splitlines() == [*expected, "augurl: missing layer"]
 
 
 @pytest.mark.parametrize(("iterations", "finished"), [(1, 0), (3, 2)])

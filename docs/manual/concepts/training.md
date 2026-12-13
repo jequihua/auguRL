@@ -125,9 +125,10 @@ sampling workers play complete episodes with the current policy. The batch size
 batch to adjust the probabilities so that choices with better returns
 than expected become more likely. The next iteration samples with the
 updated policy. The setting `num_env_runners` counts remote sampling
-workers. At zero, the main process plays the episodes itself. If code
-on a sampling worker raises an error, training ends with that error, as
-it does when the main process plays the episodes.
+workers. At zero, the main process plays the episodes itself. If a
+sampling worker reports a Python error, training ends with that error.
+If the process ends without a report, RLlib may replace the worker.
+The trainer cannot recover an error the worker never reported.
 
 Each algorithm has further options, such as the PPO setting for how much
 one update should change the probabilities of the choices.
@@ -147,10 +148,33 @@ with no tuning.
 
 If a scorer fails during an episode, training drops that whole episode
 from the batch. At each iteration the trainer checks what share of the
-completed episodes it has dropped. A continuation restores the counts of completed and dropped episodes
+completed episodes it has dropped. Training stops above
+`max_drop_fraction` and can continue at the limit. Five per cent is
+the default and the largest value a case settings file allows.
+
+### When a sampling worker stops
+
+If you call [`training_session`][augurl.rl.train.training_session]
+directly with remote workers and the standard callback, each worker
+sends one extra message at the end of each episode. It waits for the
+session to record the completion and any scoring failure. The counts
+include episodes from workers that have since stopped, even if the
+learner never received the samples. With IMPALA, some samples may
+still be on their way. Evaluation workers have separate draws and
+their episodes do not enter the training counts.
+
+A replacement worker takes the next scenario draw after the last
+completion recorded for that worker, or draw zero if it has none.
+An interrupted draw can repeat. The training call fails if it
+cannot read the counts or if the iteration lacks a positive, finite
+number of sampled steps. IMPALA can still sample without updating the
+policy.
+
+### When you continue a run
+
+A continuation restores the counts of completed and dropped episodes
 from the last recorded iteration. Episodes from a lost iteration do
-not enter the resumed count. A share above `max_drop_fraction` stops
-training. Five per cent is the default and the largest value a case settings file allows.
+not enter the resumed count.
 
 Each run uses one seed. Each launch seeds the sampling workers anew, so
 [continuing a run](../guides/train.md#start-or-continue-training) can produce different plans from an uninterrupted

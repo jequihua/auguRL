@@ -154,6 +154,142 @@ def test_the_environment_itself_accepts_units_in_any_order():
         np.testing.assert_array_equal(observation["action_mask"], [0, 1, 1, 1, 1, 0])
 
 
+def test_fixed_problem_ownership_on_refusal(monkeypatch):
+    closed = []
+    monkeypatch.setattr(ReferenceEvaluator, "close", lambda evaluator: closed.append(evaluator))
+    problem = raster_problem(*REVERSED)
+    with pytest.raises(ValueError, match="^max_units requires a feature function$"):
+        AugurlEnv(problem, max_units=6)
+    assert closed == []
+    with pytest.raises(ValueError, match=REFUSAL.format(1, 14)):
+        ProblemEnv({"problem_factory": lambda: problem})
+    assert len(closed) == 1
+    assert closed[0] is problem.evaluator
+
+
+@pytest.mark.parametrize(
+    ("collection", "options", "message"),
+    [
+        (lambda a, b: [a, a, b], {"scoring": "bad"}, "scoring must be 'every_step' or 'end_only'"),
+        (lambda a, b: {"a": a, "alias": a, "b": b}, {"max_units": 6}, "max_units requires a feature function"),
+        (lambda a, b: [a, None, b, b], {}, "provide at least one core Problem"),
+    ],
+)
+def test_fixed_factory_refusal_tries_each_distinct_close_once(monkeypatch, collection, options, message):
+    first, second = (raster_problem(*IN_ORDER, {1, 2}) for _ in range(2))
+    closed = []
+
+    def close(evaluator):
+        closed.append(evaluator)
+        if evaluator is first.evaluator:
+            raise OSError("close failed")
+
+    monkeypatch.setattr(ReferenceEvaluator, "close", close)
+    with pytest.raises(ValueError) as caught:
+        ProblemEnv({"problem_factory": lambda: collection(first, second), **options})
+    assert str(caught.value) == message
+    assert caught.value.__notes__ == ["Closing a refused problem also failed: OSError."]
+    assert len(closed) == 2
+    assert closed[0] is first.evaluator
+    assert closed[1] is second.evaluator
+
+
+@pytest.mark.parametrize("as_mapping", [False, True])
+def test_feature_refusal_closes_registered_problems_after_the_factory_collection_changes(monkeypatch, as_mapping):
+    first, second = (raster_problem(*IN_ORDER, {1, 2}) for _ in range(2))
+    supplied = {"a": first, "b": second, "alias": first} if as_mapping else [first, second, first]
+    closed = []
+    monkeypatch.setattr(ReferenceEvaluator, "close", lambda evaluator: closed.append(evaluator))
+    failure = ValueError("features unavailable")
+
+    def features(problem, score):
+        supplied.clear()
+        raise failure
+
+    with pytest.raises(ValueError) as caught:
+        ProblemEnv({"problem_factory": lambda: supplied, "feature_function": features})
+    assert caught.value is failure
+    assert len(closed) == 2
+    assert closed[0] is first.evaluator
+    assert closed[1] is second.evaluator
+
+
+@pytest.mark.parametrize(
+    ("first_id", "options", "error", "message"),
+    [
+        ([], {}, TypeError, "^unhashable type: 'list'$"),
+        (0, {"max_units": 6}, ValueError, "^max_units requires a feature function$"),
+        (0, {}, ValueError, REFUSAL.format(1, 14)),
+    ],
+)
+def test_refused_first_scenario_closes_its_problem(monkeypatch, first_id, options, error, message):
+    built, closed = [], []
+    monkeypatch.setattr(ReferenceEvaluator, "close", lambda evaluator: closed.append(evaluator))
+
+    def factory(scenario_id):
+        assert scenario_id is first_id
+        built.append(raster_problem(*REVERSED))
+        return built[-1]
+
+    with pytest.raises(error, match=message):
+        ProblemEnv({"scenario_factory": factory, "scenario_ids": [first_id], **options})
+    assert len(built) == 1
+    assert len(closed) == 1
+    assert closed[0] is built[0].evaluator
+
+
+def test_failure_to_close_the_previous_problem_also_closes_the_replacement(monkeypatch):
+    first, second = (raster_problem(*IN_ORDER, {1, 2}) for _ in range(2))
+    failure = OSError("previous close failed")
+    closed = []
+
+    def close(evaluator):
+        closed.append(evaluator)
+        if evaluator is first.evaluator:
+            raise failure
+        raise RuntimeError("fresh close failed")
+
+    monkeypatch.setattr(ReferenceEvaluator, "close", close)
+    env = ProblemEnv({"scenario_factory": (first, second).__getitem__, "scenario_ids": range(2)})
+    env.reset(options={"scenario_id": 0})
+    with pytest.raises(OSError) as caught:
+        env.reset(options={"scenario_id": 1})
+    assert caught.value is failure
+    assert failure.__notes__ == [
+        "Closing a refused problem also failed: RuntimeError.",
+        "Raised by reset 1 of runner 0, for the problem 1.",
+    ]
+    assert len(closed) == 2
+    assert closed[0] is first.evaluator
+    assert closed[1] is second.evaluator
+    assert env.problem is first
+    assert env.episode_number == 0
+
+
+def test_rejected_scenario_that_reuses_the_current_problem_keeps_it_open(monkeypatch):
+    closed = []
+    monkeypatch.setattr(ReferenceEvaluator, "close", lambda evaluator: closed.append(evaluator))
+    problem = raster_problem(*IN_ORDER, {1, 2})
+    reject = False
+
+    def features(problem, score):
+        if reject:
+            raise ValueError("features unavailable")
+        return unit_rows(problem, score)
+
+    env = AugurlEnv(scenario_factory=lambda _: problem, scenario_ids=range(2), feature_function=features)
+    with closing(env):
+        env.reset(options={"scenario_id": 0})
+        reject = True
+        with pytest.raises(ValueError, match="^features unavailable$"):
+            env.reset(options={"scenario_id": 1})
+        assert closed == []
+        reject = False
+        assert env.step(1)[2]
+    assert len(closed) == 1
+    assert closed[0] is problem.evaluator
+
+
 def test_raster_training_refuses_a_generated_problem_and_keeps_the_episode(monkeypatch):
     closed = []
     monkeypatch.setattr(ReferenceEvaluator, "close", lambda evaluator: closed.append(evaluator))
@@ -175,6 +311,7 @@ def test_raster_training_refuses_a_generated_problem_and_keeps_the_episode(monke
     ):
         env.reset(options={"scenario_id": 2})
     assert closed == [problem.evaluator for problem in built[1:]]
+    assert all(evaluator is problem.evaluator for evaluator, problem in zip(closed, built[1:], strict=True))
     assert len(built) == 4
     assert env.problem is built[0]
     assert env.episode_number == 0

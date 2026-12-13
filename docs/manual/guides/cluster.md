@@ -139,20 +139,25 @@ of its launch. If you know how long one iteration takes, set
 `sample_timeout_s` to a number.
 
 The progress lines on standard error show which stage the launch
-reached. Exit status `75` means the run has iterations left because a
-time limit or the deadline set by `hours` stopped the launch. On a
-training timeout, `train` prints the timeout message. Resume on `75`
-with `--continue` in the same run folder. Other training errors exit
-with `1`. Both limits also work when the job script starts the trainer
-in the background.
+reached. Resubmit automatically only on exit status `75`. It means
+the run has iterations left because the launch reached its start or
+sampling limit or ran out of `hours`. Pass `--continue` and use the same
+run folder. Both limits also work when the job script starts the
+trainer in the background.
+
+On status `1`, check the error before submitting another job. A file
+timeout, a timeout reported by a worker or a timeout during judging
+can all give this status. Look above the final `augurl:` line for the
+worker's traceback. If a reset failed, its note can identify the
+worker, reset number and problem ID.
 
 A library can keep Python's interpreter lock past a time limit or the
 deadline set by `hours`, and the trainer then cannot stop the launch
 itself. On Linux, Python's `faulthandler` prints the stack of each
 thread 180 seconds later and ends the process with status `1`. A
 process that is stopped as a whole past that moment ends the same way
-when it goes on. Resume such a launch with `--continue` too. The sketch
-below does not resubmit it.
+when it goes on. Inspect the stacks and the run folder before deciding
+whether to continue manually. The sketch below does not resubmit it.
 
 Slurm's `afterok` starts the next job only after exit status `0`, so
 the chain stops at the first launch that leaves iterations unfinished.

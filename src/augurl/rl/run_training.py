@@ -23,6 +23,7 @@ from .case_resume import read_resume, run_writer, save_checkpoints, start_launch
 from .train import build_training_config, check_algorithm_options, training_session
 
 _CONTINUE_LATER = 75
+_LAUNCH_LIMIT = object()
 _CLEANUP_SECONDS: float = 120
 _LAST_RESORT_SECONDS: float = 60
 _LOG = logging.getLogger(__name__)
@@ -488,7 +489,14 @@ def _train_in_session(settings, config, launch, summary, state, started, policy_
                 raise
             if watchdog.fired.startswith("deadline_during_"):
                 return watchdog.fired
-            raise TimeoutError(_timeout_message(watchdog, launch, summary)) from None
+            error = TimeoutError(_timeout_message(watchdog, launch, summary))
+            vars(error)["_augurl_launch_limit"] = _LAUNCH_LIMIT
+            raise error from None
+
+
+def is_launch_limit(error):
+    """Only this process's watchdog can mark a timeout for continuation."""
+    return vars(error).get("_augurl_launch_limit") is _LAUNCH_LIMIT
 
 
 def _timeout_message(watchdog, launch, summary):

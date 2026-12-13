@@ -13,7 +13,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from augurl.core import Budget, Units
 from augurl.families.connectivity import Kernel
@@ -21,7 +21,7 @@ from augurl.families.connectivity.adapter import ReferenceEvaluator
 from augurl.families.connectivity.landscape import Restore, connectivity_landscape
 from augurl.io import RunSettings
 from augurl.problem import Problem
-from augurl.rl.run_training import train_run
+from augurl.rl.run_training import _Watchdog, train_run
 from unit.training_child import report_ray_starts, run_training_child
 
 
@@ -72,17 +72,30 @@ def _launch(stage, directory):
         scoring="end_only",
         iterations=1 if stage == "death" else 2,
         hours=1,
-        **{"start": {"start_timeout_s": 30}, "iteration": {"sample_timeout_s": 5}}.get(stage, {}),
+        **{"start": {"start_timeout_s": 45}, "iteration": {"sample_timeout_s": 5}}.get(stage, {}),
     )
-    started = time.monotonic()
-    with report_ray_starts():
+    times = {}
+
+    class TimedWatchdog(_Watchdog):
+        def arm(self, seconds, current):
+            if current == stage:
+                times["armed"] = time.monotonic()
+            super().arm(seconds, current)
+
+        def _fire(self, current):
+            if current == stage:
+                times["fired"] = time.monotonic()
+            super()._fire(current)
+
+    with report_ray_starts(), patch("augurl.rl.run_training._Watchdog", TimedWatchdog):
         try:
             train_run(settings, lambda *_: (build_problem, None))
         except Exception as error:
+            times["returned"] = time.monotonic()
             result = {"type": type(error).__name__, "message": str(error)}
         else:
             result = {"type": None, "message": ""}
-    print(json.dumps({**result, "seconds": time.monotonic() - started}), flush=True)
+    print(json.dumps({**result, **times}), flush=True)
 
 
 def _child_result(tmp_path, stage, **variables):
@@ -111,6 +124,7 @@ def _stuck_launch(tmp_path, stage):
         assert (tmp_path / f"{stage}.claimed").is_file(), result
         assert summary["status"] == "failed"
         assert summary["stop_reason"] == "TimeoutError"
+        assert 0 <= result["returned"] - result["fired"] < 15, result
         yield result, summary["launches"][-1]
     finally:
         shutil.rmtree(runtime, ignore_errors=True)
@@ -120,16 +134,16 @@ def _stuck_launch(tmp_path, stage):
 def test_a_stuck_worker_in_an_iteration_ends_the_launch(tmp_path):
     with _stuck_launch(tmp_path, "iteration") as (result, launch):
         assert result["message"].startswith("sample_timeout_s: iteration 1 did not finish within 5 seconds.")
-        assert result["seconds"] < 40
+        assert 4.9 <= result["fired"] - result["armed"] < 10, result
         assert launch["lost_iteration"] == 1
 
 
 def test_a_stuck_worker_at_the_start_ends_the_launch(tmp_path):
     with _stuck_launch(tmp_path, "start") as (result, launch):
         assert result["message"].startswith(
-            "start_timeout_s: Ray and the sampling workers were not ready after 30 seconds."
+            "start_timeout_s: Ray and the sampling workers were not ready after 45 seconds."
         )
-        assert result["seconds"] < 45
+        assert 44.9 <= result["fired"] - result["armed"] < 50, result
         assert launch["ray_logs"] == "ray/1/ray-logs"
         assert any((tmp_path / "run" / launch["ray_logs"]).iterdir())
 

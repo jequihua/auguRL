@@ -4,6 +4,63 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.10.0
+
+13 December 2026.
+
+- **Starting Ray.** [`training_session`][augurl.rl.train.training_session]
+  raises `RuntimeError` before building the algorithm if Ray has no
+  local node or the driver joined a different node. The check also
+  applies when you sample in the main process. It cannot prevent a
+  port collision or a hang during startup.
+- **Replacing a sampling worker.** If you call `training_session`
+  directly with remote workers and the standard callback, each worker
+  sends one extra message per completed episode and waits for the
+  session to record it. If a worker stops without reporting an error,
+  RLlib may replace it. The replacement takes the next scenario draw
+  after that worker's last recorded completion, or starts at zero
+  if there was none. An interrupted draw can repeat. The session
+  cannot recover an error the worker never reported. A reported Python
+  error still stops training.
+- **Counting dropped episodes.** In these sessions, `scenario_sampling`
+  includes completions from earlier workers, even when the learner
+  has yet to receive the samples. A dropped episode counts as both
+  completed and dropped. Training stops above `max_drop_fraction`
+  and can continue at the limit. Each training call must be able to
+  read the counts and report a positive, finite number of sampled
+  steps. IMPALA can sample without updating the policy.
+  Evaluation workers have separate draws and counts.
+- **Copying an error.** Copies of `DroppedEpisodeLimit` keep the type,
+  message, statistics and notes. This also applies to deep copies,
+  `pickle` and Ray's `cloudpickle` when the contents support them.
+- **Resubmitting a job.** Retry automatically only on exit status `75`.
+  It means training still has iterations left after reaching a startup
+  or sampling limit or running out of `hours`. Resume with `--continue`
+  in the same run folder. File, worker and judging timeouts
+  return `1`, including a timeout while judging after training.
+  Look above the final `augurl:` line for the worker's traceback and
+  the reset number, worker index and problem ID when available.
+- **Closing problems.** If the training environment rejects a factory's
+  problems at construction, it tries to close each distinct problem
+  once. If you pass fixed problems directly to
+  [`AugurlEnv`][augurl.rl.env.AugurlEnv] and construction fails, you
+  still own them. If a replacement fails validation during reset, the
+  environment tries to close it and keeps the previous episode available.
+  If closing the previous problem fails, the environment tries to close
+  the replacement too and raises the first error.
+- **Reusing an empty-plan score.** The Python reference scorer warns
+  before recalculating a saved score it cannot use. The message names
+  the failed check. Look in the worker's log if a worker scores the
+  plan. The first launch after an upgrade can recalculate the score
+  because the package version has changed.
+- **Rechecking pixel gains.** The local greedy search allows for
+  rounding when adding up costs along a path. It rechecks choices
+  tied at twice the cutoff distance. The scoring cutoff stays exact.
+- **Block scores.** With a cutoff, a local update now calculates the
+  grid area in the same order as a full score. The last digits of
+  `PC`, its error bound and a reward based on `PC` can change. This
+  can affect the order of nearly equal gains.
+
 ## 0.9.0
 
 12 December 2026.

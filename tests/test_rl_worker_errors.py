@@ -447,6 +447,7 @@ def session(monkeypatch, tmp_path):
     backend = MagicMock()
     backend.is_initialized.return_value = False
     monkeypatch.setattr(train, "ray", backend)
+    monkeypatch.setattr(train, "check_local_node", MagicMock())
     monkeypatch.setattr(train, "windows_ray_start_ports", nullcontext)
     monkeypatch.setattr(train, "ray_runtime_directory", lambda callback: nullcontext(str(tmp_path)))
     monkeypatch.setattr(train, "training_storage", lambda directory: None)

@@ -61,6 +61,15 @@ def windows_ray_start_ports():
 
 
 # Read against Ray 2.60.0. Keep these accesses here when reviewing a Ray upgrade.
+def check_local_node(driver_node_id):
+    """Refuse a driver that joined a different node from the one Ray just started."""
+    node = worker._global_node
+    if node is None:
+        raise RuntimeError("Ray started without a local node for training")
+    if node.node_id != driver_node_id:
+        raise RuntimeError(f"Ray driver joined node {driver_node_id} instead of the local node {node.node_id}")
+
+
 def training_storage(directory):
     """Keep direct training output in its caller-owned directory.
 

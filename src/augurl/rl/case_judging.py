@@ -165,6 +165,18 @@ def preferred_plan_scorer(settings):
         yield score_preferred_plan
 
 
+def _graphab_comparison(settings, require_graphab, use_graphab):
+    jar, command = case_graphab_tools(settings)
+    jar_found = jar is not None
+    java_found = command is not None
+    available = jar_found and java_found
+    required = settings.require_graphab if require_graphab is None else require_graphab
+    if required and not (use_graphab and available):
+        raise ValueError("Graphab is required: enable it and supply its JAR and Java executable")
+    status = "disabled" if not use_graphab else ("found" if available else "unavailable")
+    return jar, command, {"status": status, "jar_found": jar_found, "java_found": java_found}
+
+
 def judge_case(
     run_folder,
     checkpoint=None,
@@ -238,17 +250,10 @@ def judge_case(
         apply_graphab_options(values, graphab_jar, java)
     settings = CaseTrainingSettings.model_validate(values)
     path = _published_checkpoint(folder, checkpoint)
-    jar, command = case_graphab_tools(settings)
-    jar_found = jar is not None
-    java_found = command is not None
-    available = jar_found and java_found
-    required = settings.require_graphab if require_graphab is None else require_graphab
-    if required and not (use_graphab and available):
-        raise ValueError("Graphab is required: enable it and supply its JAR and Java executable")
-    status = "disabled" if not use_graphab else ("found" if available else "unavailable")
+    jar, command, comparison = _graphab_comparison(settings, require_graphab, use_graphab)
     result = {
         "checkpoint": path.relative_to(folder).as_posix(),
-        "graphab": {"status": status, "jar_found": jar_found, "java_found": java_found},
+        "graphab": comparison,
         "recipes": {},
         "baseline": {},
         "plans": [],
@@ -263,7 +268,7 @@ def judge_case(
         initial = problem.initial_score
         baseline = {training_key: initial.indicators}
         graphab = None
-        if status == "found":
+        if comparison["status"] == "found":
             graphab = stack.enter_context(
                 closing(GraphabEvaluator(case_study_recipe(settings), jar=jar, java=command, work_dir=folder))
             )

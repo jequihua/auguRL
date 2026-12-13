@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -82,6 +83,10 @@ def _inputs_digest(state):
 _READING_FIELDS = ("values", "units", "domain_area", "route", "settings", "recipe", "error_bounds")
 
 
+def _warn_recompute(reason):
+    logging.getLogger(__name__).warning("Recomputing the empty-plan score (%s).", reason)
+
+
 @dataclass(frozen=True)
 class _BlockIndicators(Indicators):
     """Native cutoff reading with immutable row contributions in positive-capacity cell order."""
@@ -113,7 +118,7 @@ class ReferenceEvaluator:
     """
 
     recipe: ConnectivityRecipe
-    _known: ClassVar[tuple[str, Indicators] | None] = None
+    _known: ClassVar[tuple[str, Indicators, bool] | None] = None
     name = "reference"
     provides = CONNECTIVITY_SIGNALS
     required_layers: ClassVar[tuple[str, ...]] = CONNECTIVITY_LAYERS
@@ -180,8 +185,8 @@ class ReferenceEvaluator:
         """
         if self._known is not None:
             started = perf_counter()
-            digest, reading = self._known
-            if digest == _inputs_digest(state):
+            reading = self._saved_reading(state)
+            if reading is not None:
                 return replace(reading, seconds=perf_counter() - started)
         capacity = cell_capacity(state)
         if self.recipe.block_size is not None and self.min_probability:
@@ -288,15 +293,18 @@ class ReferenceEvaluator:
             if terms is None:
                 return self.evaluate(after)
             numerator = float(terms.sum())
+            # Match the order of operations in a full block score, including its rounding.
+            area = cap_a.size * after.cell_size**2
         elif isinstance(previous, _BlockIndicators) and self.min_probability:
             terms = updated_pixel_terms(cap_b, res_b, cap_a, res_a, self.kernel.alpha, reach, previous._source_terms)
             numerator = math.fsum(terms)
+            area = after.domain_area
         else:
             return self.evaluate(after)
         return self._indicators(
             cap_a,
-            _values_from_numerator(numerator, after.domain_area),
-            after.domain_area,
+            _values_from_numerator(numerator, area),
+            area,
             perf_counter() - started,
             "reference-local",
             terms,
@@ -363,7 +371,7 @@ class ReferenceEvaluator:
             grid_graph(lower[win], None if patches is None else patches[win]),
             directed=False,
             indices=local_seeds,
-            limit=np.nextafter(limit, math.inf) if patches is None else influence_limit(limit, lower.size),
+            limit=influence_limit(limit, lower.size),
             min_only=True,
         )
         affected = []
@@ -394,7 +402,48 @@ class ReferenceEvaluator:
         else:
             source_terms = np.ascontiguousarray(terms, dtype=np.float64).tobytes()
             reading = _BlockIndicators(**fields, seconds=0.0, _source_terms=source_terms)
-        object.__setattr__(self, "_known", (record["digest"], reading))
+        validate_indicators(reading, self.provides)
+        object.__setattr__(self, "_known", (record["digest"], reading, False))
+
+    def _saved_reading(self, state):
+        """Check the empty plan once. Later calls may be evaluating a different plan."""
+        assert self._known is not None
+        digest, reading, checked = self._known
+        matches = digest == _inputs_digest(state)
+        if checked:
+            return reading if matches else None
+        if not matches:
+            reason = "landscape digest changed"
+        elif isinstance(reading, _BlockIndicators) and not self._terms_match(state, reading):
+            reason = "missing or invalid terms"
+        else:
+            object.__setattr__(self, "_known", (digest, reading, True))
+            return reading
+        object.__setattr__(self, "_known", None)
+        _warn_recompute(reason)
+        return None
+
+    def _terms_match(self, state, reading):
+        """A local update expects one term per retained source and the full score's numerator."""
+        capacity = cell_capacity(state)
+        if self.recipe.minarea is not None:
+            capacity, _ = block_inputs(
+                capacity,
+                state.layers["resistance"],
+                state.layers["habitat"],
+                self.recipe.block_size,
+                state.cell_size,
+                self.recipe.minarea,
+            )
+        terms = np.frombuffer(reading._source_terms, dtype=np.float64)
+        if terms.size != np.count_nonzero(capacity):
+            return False
+        try:
+            with np.errstate(over="raise"):
+                total = math.fsum(terms) if self.recipe.block_size is None else float(terms.sum())
+        except (OverflowError, FloatingPointError):
+            return False
+        return total == reading.values["N"]
 
     def _indicators(self, capacity, values, domain_area, seconds, route, terms=None):
         reading = Indicators if terms is None else partial(_BlockIndicators, _source_terms=terms.tobytes())
