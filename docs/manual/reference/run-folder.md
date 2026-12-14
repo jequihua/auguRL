@@ -107,6 +107,7 @@ includes `first_gain`, it also saves the gain from restoring each candidate on i
 | `seconds` | Number | Seconds spent scoring candidates on their own. Absent in a run folder made before the key existed. |
 | `processes` | Integer | Number of extra processes that scored candidates on their own. Zero when the main process scored them or none was scored. Absent in a run folder made before the key existed. |
 | `case_sha256` | String | SHA-256 digest identifying the case rasters, grid and candidate polygons. |
+| `neighborhood_metric` | String, optional | The trainer records `grid` even if you omit both surroundings groups and `first_gain`. It omits the key for `starting_cost`. When you continue or judge a run, the loader checks the choice against `settings.json` and refuses a mismatch. An absent key in either file means `starting_cost`. |
 
 ## Judging Results
 

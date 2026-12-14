@@ -35,6 +35,7 @@ SETTINGS = {
         "scoring",
         "reward_scale",
         "seed",
+        "neighborhood_metric",
         "feature_groups",
     ],
     "The Launch": [
@@ -301,7 +302,7 @@ def run_folder_spans():
     return _code_names([_page("run-folder.md")])
 
 
-@pytest.mark.parametrize("key", RUN_KEYS)
+@pytest.mark.parametrize("key", [*RUN_KEYS, "neighborhood_metric"])
 def test_run_key_on_page(key, run_folder_spans):
     assert key in run_folder_spans
 

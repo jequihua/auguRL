@@ -257,6 +257,34 @@ def test_continuation_can_change_tools_and_records_them_in_the_launch(completed,
     assert second["settings"]["java"] == "second-java"
 
 
+@pytest.mark.parametrize(
+    "completed, other",
+    [
+        ({"neighborhood_metric": "grid"}, "starting_cost"),
+        ({"neighborhood_metric": "starting_cost"}, "grid"),
+        ({}, "grid"),
+    ],
+    indirect=["completed"],
+    ids=["grid", "cost", "legacy"],
+)
+def test_continuation_keeps_neighborhood_metric(completed, other):
+    settings, _, algorithm = completed
+    path = settings.run_folder / "settings.json"
+    saved = json.loads(path.read_bytes())
+    assert saved["neighborhood_metric"] == settings.neighborhood_metric
+    if "neighborhood_metric" not in settings.model_fields_set:
+        del saved["neighborhood_metric"]
+        path.write_text(json.dumps(saved), encoding="utf-8")
+    updated = settings.model_copy(update={"iterations": 2})
+    with pytest.raises(ValueError) as error:
+        case_training.train_case(updated.model_copy(update={"neighborhood_metric": other}), continue_run=True)
+    assert str(error.value) == "cannot change neighborhood_metric when continuing a run"
+    algorithm.train.assert_called_once()
+    resumed = case_training.train_case(updated, continue_run=True)
+    assert resumed["iterations"] == 2
+    assert algorithm.train.call_count == 2
+
+
 @pytest.mark.parametrize("completed", [{"gamma": 0.9}], indirect=True)
 def test_continuation_refuses_a_changed_discount(completed):
     settings, _, algorithm = completed

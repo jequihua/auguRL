@@ -108,10 +108,17 @@ module or put it on `PYTHONPATH` so sampling workers can import it too.
 
 Case training requires `PC` in `provides`. A result carrying `PC` must
 also supply `EC` and `N` and pass the connectivity family's checks. The
-tile counters above measure a different signal. The feature groups
-`surroundings` and `plan_surroundings` require a connectivity recipe
-with eight-neighbour movement. If your scorer has no such recipe,
-omit both groups. When the empty plan has positive PC, you can use
+tile counters above measure a different signal.
+
+If you use `surroundings` or `plan_surroundings` for restoration, give
+your scorer a connectivity recipe with eight-neighbour movement.
+Even with `neighborhood_metric: grid`, the policy's observation uses
+the [three radii](../concepts/training.md#distance-around-a-restoration-candidate)
+from that recipe. Score the rendered plan with its updated resistance
+values under either distance setting.
+
+If your scorer has no such recipe, omit both groups.
+When the empty plan has positive PC, you can use
 `feature_groups: [geometry, first_gain]` with the default reward scale.
 If the empty plan has zero PC, neither relative first gains nor rewards
 scaled by the initial objective are available. Configure the case as follows.

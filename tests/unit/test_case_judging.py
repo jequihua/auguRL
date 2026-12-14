@@ -162,6 +162,41 @@ def test_judge_orders_scores_and_publishes_plans(run, capsys):
     assert lines[2].startswith("preferred_policy\t-\tpython_training\t")
 
 
+@pytest.mark.parametrize("metric", ["starting_cost", "grid"])
+def test_preferred_and_sampled_plans_use_saved_neighborhood_metric(tmp_path, monkeypatch, metric):
+    folder, _, load = make_judging_run(tmp_path, monkeypatch, neighborhood_metric=metric)
+    path = folder / "settings.json"
+    saved = json.loads(path.read_bytes())
+    settings = CaseTrainingSettings.model_validate(saved)
+    observed = []
+    plan = case_judging._plan
+
+    def observe(env, module, seed):
+        observed.append((seed, env.feature_function._features.neighborhood_metric))
+        return plan(env, module, seed)
+
+    monkeypatch.setattr(case_judging, "_plan", observe)
+    checkpoint = folder / "checkpoints/iteration_0002"
+    with preferred_plan_scorer(settings) as score:
+        score(checkpoint)
+    assert observed == [(None, metric)]
+    judge_case(folder, draws=1, random_plans=0, use_graphab=False)
+    assert load.call_args_list == [call(checkpoint.as_posix())] * 2
+    assert observed == [(None, metric), (None, metric), (settings.seed, metric)]
+
+    if metric == "grid":
+        del saved["neighborhood_metric"]
+    else:
+        saved["neighborhood_metric"] = "grid"
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    observed.clear()
+    with pytest.raises(ValueError) as error:
+        judge_case(folder, draws=1, random_plans=0, use_graphab=False)
+    assert "neighborhood_metric" in str(error.value)
+    assert "first_gains.json" in str(error.value)
+    assert observed == []
+
+
 def test_preferred_policy_breaks_rating_ties_in_available_order(run):
     folder, _, load = run
     load.return_value.forward_inference.return_value = {Columns.ACTION_DIST_INPUTS: torch.tensor([[0, 3, 3, 3]])}

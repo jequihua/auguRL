@@ -19,11 +19,12 @@ import rasterio
 import shapefile
 
 from augurl.families.connectivity import training_recipe
+from augurl.families.connectivity.features import RestorationFeatures
 from augurl.io import load_problem
 from augurl.io.synthetic import write_synthetic_case
 from augurl.problem import Problem
 from augurl.rl import case_features, case_gain_process
-from augurl.rl.case_features import case_problem_factory, load_case_features, prepare_case
+from augurl.rl.case_features import _CaseFeatures, case_problem_factory, load_case_features, prepare_case
 from augurl.rl.case_settings import CaseTrainingSettings
 
 
@@ -187,6 +188,83 @@ def _gain_settings(tmp_path, **options):
         hours=1,
         **options,
     )
+
+
+@pytest.mark.parametrize("metric", ["starting_cost", "grid"])
+@pytest.mark.parametrize("with_gains", [False, True])
+def test_case_neighborhoods_survive_reuse_and_worker_transfer(tmp_path, monkeypatch, metric, with_gains):
+    from ray import cloudpickle
+
+    groups = ("surroundings", "plan_surroundings") + (("first_gain",) if with_gains else ())
+    settings = _gain_settings(tmp_path, neighborhood_metric=metric, feature_groups=groups)
+    factory, fresh = prepare_case(settings)
+    path = settings.run_folder / "first_gains.json"
+    original = path.read_bytes()
+    record = json.loads(original)
+    assert record["scores"] == (4 if with_gains else 0)
+    if metric == "grid":
+        assert record["neighborhood_metric"] == "grid"
+    else:
+        assert "neighborhood_metric" not in record
+
+    with closing(factory()) as problem:
+        initial = problem.initial_score
+        action = problem.available_actions(initial.plan)[0]
+        after = problem.score(initial.plan.add(action), previous=initial)
+        direct = RestorationFeatures(groups=groups, neighborhood_metric=metric)
+        expected = [direct(problem, score) for score in (initial, after)]
+        other = "grid" if metric == "starting_cost" else "starting_cost"
+        alternate = RestorationFeatures(groups=groups, neighborhood_metric=other)
+        for score, (rows, _) in zip((initial, after), expected, strict=True):
+            assert not np.array_equal(rows, alternate(problem, score)[0])
+
+        def no_singletons(problem, plan, **kwargs):
+            if plan.choices:
+                pytest.fail("scored a singleton again")
+            return score_plan(problem, plan, **kwargs)
+
+        score_plan = Problem.score
+        monkeypatch.setattr(Problem, "score", no_singletons)
+        _, reused = prepare_case(settings, reuse_gains=True)
+        assert reused == fresh
+        assert path.read_bytes() == original
+        fresh(problem, initial)
+        worker = cloudpickle.loads(cloudpickle.dumps(fresh))
+        assert worker._problem is None
+        assert worker._features is None
+        builders = [fresh, reused, worker]
+        if metric == "starting_cost":
+            legacy = _CaseFeatures(fresh.unit_ids, fresh.initial_objective, fresh.gains, groups, fresh.identity)
+            assert legacy == fresh
+            builders.append(legacy)
+        for builder in builders:
+            for score, (rows, glob) in zip((initial, after), expected, strict=True):
+                actual, actual_glob = builder(problem, score)
+                np.testing.assert_array_equal(actual, rows)
+                np.testing.assert_array_equal(actual_glob, glob)
+
+
+@pytest.mark.parametrize("metric", ["starting_cost", "grid"])
+def test_reuse_checks_metric_even_without_surroundings_or_gains(tmp_path, metric):
+    settings = _gain_settings(tmp_path, neighborhood_metric=metric, feature_groups=())
+    prepare_case(settings)
+    path = settings.run_folder / "first_gains.json"
+    saved = json.loads(path.read_bytes())
+    assert saved["gains"] is None
+    if metric == "grid":
+        assert saved.pop("neighborhood_metric") == "grid"
+    else:
+        assert "neighborhood_metric" not in saved
+        saved["neighborhood_metric"] = "grid"
+    for damaged in (saved, dict(saved, neighborhood_metric=None)):
+        path.write_text(json.dumps(damaged), encoding="utf-8")
+        with pytest.raises(ValueError) as error:
+            prepare_case(settings, reuse_gains=True)
+        assert "neighborhood_metric" in str(error.value)
+        assert "first_gains.json" in str(error.value)
+    path.write_bytes(b"{")
+    with pytest.raises(json.JSONDecodeError):
+        prepare_case(settings, reuse_gains=True)
 
 
 def test_prepare_case_resolves_auto_workers_for_first_gains(tmp_path, monkeypatch):

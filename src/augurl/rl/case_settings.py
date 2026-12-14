@@ -121,6 +121,11 @@ class CaseTrainingSettings(TrainingSettings):
     seed : int
         Unsigned 32-bit run seed, 42 by default. On the first launch
         the seed plus the number of sampling workers must also fit.
+    neighborhood_metric : str
+        Distance for `surroundings` and `plan_surroundings`. The default,
+        `"starting_cost"`, uses the starting resistance. `"grid"` counts
+        grid steps. Both preserve barriers and leave scoring unchanged.
+        Start a new run to change this setting.
     feature_groups : tuple of str
         Polygon features supplied to the policy. The defaults are
         `geometry`, `surroundings`, `plan_surroundings` and `first_gain`.
@@ -209,6 +214,7 @@ class CaseTrainingSettings(TrainingSettings):
     hours: float = Field(gt=0, allow_inf_nan=False)
     start_timeout_s: Annotated[float | Literal["auto"], _time_limit("start_timeout_s")] = "auto"
     seed: int = Field(default=42, ge=0, lt=2**32)
+    neighborhood_metric: Literal["starting_cost", "grid"] = "starting_cost"
     feature_groups: tuple[str, ...] = ("geometry", "surroundings", "plan_surroundings", "first_gain")
     max_drop_fraction: float = Field(default=0.05, ge=0, le=0.05, allow_inf_nan=False)
     reward_scale: Literal["static", "initial_objective"] = "initial_objective"

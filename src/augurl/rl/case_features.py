@@ -40,6 +40,7 @@ class _CaseFeatures:
     gains: tuple[float, ...] | None
     groups: tuple[str, ...]
     identity: CaseIdentity | None = None
+    neighborhood_metric: str = "starting_cost"
 
     def __post_init__(self):
         self._problem = None
@@ -48,7 +49,14 @@ class _CaseFeatures:
     def __reduce__(self):
         # Ray and RLlib copy/serialize the configuration for environments and checkpoints.
         # A prepared Problem contains mapping proxies and belongs to its environment.
-        return type(self), (self.unit_ids, self.initial_objective, self.gains, self.groups, self.identity)
+        return type(self), (
+            self.unit_ids,
+            self.initial_objective,
+            self.gains,
+            self.groups,
+            self.identity,
+            self.neighborhood_metric,
+        )
 
     def __call__(self, problem, score):
         if self._problem is not problem:
@@ -63,7 +71,9 @@ class _CaseFeatures:
                 if isinstance(cost, str)
             }
             attributes = tuple(name for name in problem.units.attributes if name not in cost_attributes)
-            features = RestorationFeatures(groups=self.groups, attributes=attributes)
+            features = RestorationFeatures(
+                groups=self.groups, attributes=attributes, neighborhood_metric=self.neighborhood_metric
+            )
             if "first_gain" in self.groups:
                 features.supply_first_gains(problem, self.gains)
             self._features = features
@@ -183,9 +193,11 @@ def case_problem_factory(settings, run_folder, identity=None):
     return partial(_load_training_problem, settings, run_folder, identity)
 
 
-def load_case_features(run_folder, groups):
+def load_case_features(run_folder, groups, neighborhood_metric="starting_cost"):
     """Read the preparation record, keeping any saved gains in the original polygon order."""
     saved = json.loads((run_folder / "first_gains.json").read_bytes())
+    if saved.get("neighborhood_metric", "starting_cost") != neighborhood_metric:
+        raise ValueError("neighborhood_metric in first_gains.json does not match the run settings")
     gains = saved.get("gains")
     if gains is None and "first_gain" in groups:
         raise ValueError("first_gains.json holds no gains: the run was prepared without first_gain")
@@ -196,6 +208,7 @@ def load_case_features(run_folder, groups):
         tuple(gains) if gains is not None else None,
         groups,
         CaseIdentity(digest) if digest else None,
+        neighborhood_metric,
     )
 
 
@@ -325,6 +338,16 @@ def _score_in_processes(factory, actions, count, folder):
     return objectives, seconds
 
 
+def _reuse_case(settings, run_folder):
+    features = load_case_features(run_folder, settings.feature_groups, settings.neighborhood_metric)
+    if features.identity is None:
+        raise ValueError("first_gains.json lacks the case identity needed to continue training")
+    factory = case_problem_factory(settings, run_folder, features.identity)
+    with closing(factory()) as problem:
+        _save_empty_reading(run_folder, problem)
+    return factory, features
+
+
 def prepare_case(settings, *, reuse_gains=False):
     """Score each legal singleton once when first_gain is used and return the training problem and feature callables.
 
@@ -338,13 +361,7 @@ def prepare_case(settings, *, reuse_gains=False):
     work = run_folder / "first-gains-work"
     _remove_gain_work(work)
     if reuse_gains:
-        features = load_case_features(run_folder, settings.feature_groups)
-        if features.identity is None:
-            raise ValueError("first_gains.json lacks the case identity needed to continue training")
-        factory = case_problem_factory(settings, run_folder, features.identity)
-        with closing(factory()) as problem:
-            _save_empty_reading(run_folder, problem)
-            return factory, features
+        return _reuse_case(settings, run_folder)
     identity = CaseIdentity()
     factory = case_problem_factory(settings, run_folder, identity)
     with closing(factory()) as problem:
@@ -391,5 +408,9 @@ def prepare_case(settings, *, reuse_gains=False):
             "gain_scale": "relative_to_empty" if initial.objective else "absolute",
             "case_sha256": identity.sha256,
         }
+        if settings.neighborhood_metric == "grid":
+            record["neighborhood_metric"] = "grid"
         write_json(run_folder / "first_gains.json", record)
-        return factory, _CaseFeatures(unit_ids, empty_objective, gains, settings.feature_groups, identity)
+        return factory, _CaseFeatures(
+            unit_ids, empty_objective, gains, settings.feature_groups, identity, settings.neighborhood_metric
+        )

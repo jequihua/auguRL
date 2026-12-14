@@ -137,7 +137,7 @@ def _load_policy(path):
 
 @contextmanager
 def _policy_environment(settings, folder):
-    features = load_case_features(folder, settings.feature_groups)
+    features = load_case_features(folder, settings.feature_groups, settings.neighborhood_metric)
     with closing(case_problem_factory(settings, folder, features.identity)()) as problem:
         env = AugurlEnv(problem, feature_function=features, scoring="end_only", reward_scale=settings.reward_scale)
         yield problem, env

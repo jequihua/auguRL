@@ -53,6 +53,60 @@ distinguishes real rows from padding.
 The [training settings](../reference/settings.md#the-training) include the
 first four feature groups by default.
 
+### Distance around a restoration candidate
+
+High starting resistance can put even the next cell beyond all three
+radii. To let the policy see nearby habitat and restoration in grid
+steps, add this line to the settings of a new restoration run.
+
+```yaml
+neighborhood_metric: grid
+```
+
+Both settings measure the shortest path around barriers. A step along
+a row or column has length one and a diagonal step has length the
+square root of two. The default, `starting_cost`, multiplies each
+length by the mean starting resistance of the two cells to give the
+cost of the step. With `grid`, each traversable cell has unit resistance.
+Either surroundings group still needs a
+[scorer with an eight-neighbour connectivity recipe](../guides/scorer.md#select-a-scorer-for-case-training).
+
+Take the smaller of the recipe's dispersal distance and the distance
+at which the probability reaches the cutoff. With a zero cutoff, use
+the dispersal distance. The radii are a quarter, half and all of that
+number in the chosen units. A limit of four gives radii of one, two
+and four. Measure from the nearest traversable cell of the candidate's
+footprint. Include cells exactly at the radius and exclude the whole
+footprint.
+
+The neighbourhoods stay fixed throughout the episode. `surroundings`
+counts starting habitat in them. `plan_surroundings` counts newly
+restored cells as the plan grows. A neighbourhood is empty only when
+no cell outside the footprint lies within reach. At reset the restored
+count is zero even in a neighbourhood with many cells.
+
+The scorer still uses the rendered plan, including resistance changes
+from restoration. A given plan scores the same under either setting.
+
+To compare the choices, start a fresh run for each setting with the
+same case, seeds, time allowance, scorer and recipe. Include preparation
+and judging when you measure elapsed time. Check memory use too.
+A wide radius can cover most of a landscape. Each sampling worker and
+judge can hold its own copy of the three sparse matrices that record
+which cells lie within each radius.
+
+### When candidates look alike
+
+Compare restoration rows where both `observation["action_mask"]` and
+`observation["unit_valid_mask"]` are one. Two candidates can have
+identical observation rows even when their gains differ.
+Distinct rows can become equal when the network
+rescales the values logarithmically and rounds them to the precision
+of its weights.
+Different inputs can still earn the same rating. Counting duplicate
+rows cannot tell you whether the highest legal rating is tied or
+whether the policy can reach an optimal plan.
+
 ## Rewards and Their Scale
 
 Training gives a choice credit for the change it makes to the objective.
@@ -184,7 +238,9 @@ training with the same seed.
 
 When you [judge a saved policy](../guides/train.md#judge-a-saved-policy), it
 builds its preferred plan by taking the available choice it rates highest
-at each step. For a draw, the same policy picks each choice according to
+at each step. If several restoration candidates share that rating,
+it takes the first legal one in slot order, reading the rows from the top.
+For a draw, the same policy picks each choice according to
 the probabilities it assigns. A random plan picks from the available choices
 without using the policy.
 

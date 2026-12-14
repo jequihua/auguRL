@@ -203,7 +203,9 @@ class RestorationFeatures:
         if self.neighborhood_metric == "grid":
             distance_resistance = np.where(np.isfinite(distance_resistance), 1.0, np.nan)
         graph = grid_graph(distance_resistance)
-        indices, starts = [[], [], []], [[0], [0], [0]]
+        index_dtype = np.int32 if cell_count <= np.iinfo(np.int32).max else np.int64
+        chunks = [[] for _ in distances]
+        starts = [[0] for _ in distances]
         for unit_id in units.ids:
             cells, _ = units.footprint(unit_id)
             seeds = cells[np.isfinite(resistance[cells])]
@@ -213,15 +215,17 @@ class RestorationFeatures:
                 else np.full(cell_count, np.inf)
             )
             distance[cells] = np.inf  # Around the footprint, excluding itself.
-            for index, radius in enumerate(distances):
+            for radius, parts, pointers in zip(distances, chunks, starts, strict=True):
                 near = np.flatnonzero(distance <= radius)
-                indices[index].extend(near)
-                starts[index].append(len(indices[index]))
-        neighborhoods = tuple(
-            csr_matrix((np.ones(len(index)), index, start), shape=(len(units.ids), cell_count))
-            for index, start in zip(indices, starts, strict=True)
-        )
-        return distances, neighborhoods
+                if near.size:
+                    parts.append(near.astype(index_dtype, copy=False))
+                pointers.append(pointers[-1] + near.size)
+        neighborhoods = []
+        shape = (len(units.ids), cell_count)
+        for parts, pointers in zip(chunks, starts, strict=True):
+            indices = np.concatenate(parts) if parts else np.empty(0, dtype=index_dtype)
+            neighborhoods.append(csr_matrix((np.ones(indices.size), indices, pointers), shape=shape))
+        return distances, tuple(neighborhoods)
 
     def _first_gain_column(self, problem, count):
         evaluations = 0

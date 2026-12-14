@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 
 import pytest
@@ -30,6 +31,8 @@ def test_case_training_defaults(required):
     assert settings.patches == "pixel"
     assert settings.block_size is None
     assert settings.min_patch_area is None
+    assert "neighborhood_metric" not in TrainingSettings.model_fields
+    assert settings.neighborhood_metric == "starting_cost"
     assert settings.feature_groups == ("geometry", "surroundings", "plan_surroundings", "first_gain")
 
 
@@ -136,6 +139,25 @@ def settings_file(tmp_path):
         return path
 
     return write
+
+
+@pytest.mark.parametrize("algorithm", ["ppo", "impala"])
+@pytest.mark.parametrize("metric", [None, "starting_cost", "grid"])
+def test_case_neighborhood_metric_in_yaml_and_json(settings_file, algorithm, metric):
+    fields = f"algorithm: {algorithm}"
+    if metric is not None:
+        fields += f"\nneighborhood_metric: {metric}"
+    settings = CaseTrainingSettings.from_yaml(settings_file(fields))
+    expected = metric or "starting_cost"
+    assert settings.algorithm == algorithm
+    assert settings.neighborhood_metric == expected
+    assert json.loads(settings.model_dump_json())["neighborhood_metric"] == expected
+
+
+@pytest.mark.parametrize("value", ["auto", "Grid", "null", "true", "1"])
+def test_settings_file_refuses_invalid_neighborhood_metric(settings_file, value):
+    with pytest.raises(ValueError, match="neighborhood_metric"):
+        CaseTrainingSettings.from_yaml(settings_file(f"neighborhood_metric: {value}"))
 
 
 @pytest.mark.parametrize("value, expected", [("1e-3", 0.001), ("5E-4", 0.0005), ("1.0e-3", 0.001), ("0.001", 0.001)])

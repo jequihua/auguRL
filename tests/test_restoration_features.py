@@ -123,6 +123,168 @@ def test_grid_neighborhood_option_exposes_plan_context_and_keeps_barriers_and_de
         problem.close()
 
 
+def assert_neighborhoods(prepared, shape, expected):
+    assert prepared.distances == (1, 2, 4)
+    for matrix, (pointers, cells) in zip(prepared.neighborhoods, expected, strict=True):
+        assert matrix.format == "csr"
+        assert matrix.shape == shape
+        assert matrix.indptr.dtype == np.int32
+        assert matrix.indices.dtype == np.int32
+        assert matrix.data.dtype == np.float64
+        np.testing.assert_array_equal(matrix.indptr, pointers)
+        np.testing.assert_array_equal(matrix.indices, cells)
+        np.testing.assert_array_equal(matrix.data, np.ones(len(cells)))
+
+
+@pytest.mark.parametrize(
+    "metric, expected",
+    [
+        (
+            "starting_cost",
+            [
+                ([0, 0, 0, 0, 0], []),
+                ([0, 1, 1, 1, 1], [0]),
+                ([0, 3, 4, 4, 4], [0, 3, 4, 2]),
+            ],
+        ),
+        (
+            "grid",
+            [
+                ([0, 2, 3, 3, 3], [0, 3, 2]),
+                ([0, 3, 5, 5, 5], [0, 3, 4, 1, 2]),
+                ([0, 3, 6, 6, 6], [0, 3, 4, 0, 1, 2]),
+            ],
+        ),
+    ],
+)
+def test_polygon_neighborhoods_keep_empty_rows_at_and_beyond_barrier(metric, expected):
+    # Unit 42 covers all cells to the right of the barrier. Unit 13 covers the barrier itself.
+    problem = polygon_problem()
+    try:
+        features = RestorationFeatures(groups=("surroundings",), neighborhood_metric=metric)
+        assert_neighborhoods(features.prepare(problem), (4, 9), expected)
+    finally:
+        problem.close()
+
+
+def test_neighborhoods_without_candidates_have_zero_rows():
+    problem = Problem(
+        connectivity_landscape([[1]], [[1]], 1),
+        Units((1, 1), ids=(), cells=[], fractions=[], starts=[0]),
+        {"restore": Restore(set(), 1)},
+        Budget({"selections": 0}),
+        CountHabitat(),
+        Objective(terms=(Term("habitat"),)),
+    )
+    try:
+        prepared = RestorationFeatures(groups=("plan_surroundings",)).prepare(problem)
+        assert_neighborhoods(prepared, (0, 1), [([0], [])] * 3)
+    finally:
+        problem.close()
+
+
+def neighborhood_summary(features, prepared, observation):
+    """Inspect one problem's prepared neighbourhoods and legal rows before network conversion."""
+    radii = []
+    for radius, matrix in zip(prepared.distances, prepared.neighborhoods, strict=True):
+        pointers = matrix.indptr
+        radii.append(
+            {
+                "radius": radius,
+                "empty_rows": np.count_nonzero(pointers[:-1] == pointers[1:]),
+                "memberships": matrix.nnz,
+                "bytes": pointers.nbytes + matrix.indices.nbytes + matrix.data.nbytes,
+            }
+        )
+    legal = (observation["action_mask"] > 0) & (observation["unit_valid_mask"] > 0)
+    rows = observation["units"][legal]
+    _, counts = np.unique(rows, axis=0, return_counts=True)
+    return {
+        "metric": features.neighborhood_metric,
+        "surroundings": "surroundings" in features.groups,
+        "plan_surroundings": "plan_surroundings" in features.groups,
+        "radii": radii,
+        "legal_rows": len(rows),
+        "distinct_rows": len(counts),
+        "largest_multiplicity": int(counts.max(initial=0)),
+    }
+
+
+@pytest.mark.parametrize(
+    "groups", [(), ("surroundings",), ("plan_surroundings",), ("surroundings", "plan_surroundings")]
+)
+def test_neighborhood_summary_distinguishes_empty_rows_from_zero_counts(groups):
+    problem = polygon_problem()
+    features = RestorationFeatures(groups=groups)
+    env = AugurlEnv(problem, feature_function=features, max_units=5, reward_scale="initial_objective")
+    try:
+        observation, _ = env.reset(seed=42)
+        prepared = features.prepare(problem)
+        np.testing.assert_array_equal(observation["action_mask"], [1, 1, 1, 0, 0])
+        np.testing.assert_array_equal(observation["unit_valid_mask"], [1, 1, 1, 1, 0])
+        if "plan_surroundings" in groups:
+            np.testing.assert_array_equal(observation["units"][:, prepared.plan_columns], np.zeros((5, 3)))
+        # A spurious legal bit in padding must not admit that row.
+        observation["action_mask"][-1] = 1
+        calls = problem.evaluator.calls
+        report = neighborhood_summary(features, prepared, observation)
+        assert problem.evaluator.calls == calls
+        assert report["metric"] == "starting_cost"
+        assert report["surroundings"] is ("surroundings" in groups)
+        assert report["plan_surroundings"] is ("plan_surroundings" in groups)
+        expected = [
+            {"radius": 1, "empty_rows": 4, "memberships": 0, "bytes": 20},
+            {"radius": 2, "empty_rows": 3, "memberships": 1, "bytes": 32},
+            {"radius": 4, "empty_rows": 2, "memberships": 4, "bytes": 68},
+        ]
+        assert report["radii"] == (expected if groups else [])
+        assert report["legal_rows"] == 3
+        assert report["distinct_rows"] == (2 if "surroundings" in groups else 1)
+        assert report["largest_multiplicity"] == (2 if "surroundings" in groups else 3)
+    finally:
+        env.close()
+
+
+def test_neighborhood_summary_preserves_precision_and_handles_no_legal_rows():
+    problem = polygon_problem()
+    features = RestorationFeatures(
+        groups=("plan_surroundings", "attributes"), attributes=("quality",), neighborhood_metric="grid"
+    )
+    env = AugurlEnv(problem, feature_function=features, reward_scale="initial_objective")
+    try:
+        observation, _ = env.reset(seed=42)
+        prepared = features.prepare(problem)
+        # Give two otherwise identical candidates attributes that round to the same float32.
+        rows = observation["units"]
+        rows[:2, -1] = [1.0, np.nextafter(1.0, 2.0)]
+        np.testing.assert_array_equal(rows[0].astype(np.float32), rows[1].astype(np.float32))
+        calls = problem.evaluator.calls
+        report = neighborhood_summary(features, prepared, observation)
+        assert problem.evaluator.calls == calls
+        assert report["metric"] == "grid"
+        assert report["radii"] == [
+            {"radius": 1, "empty_rows": 2, "memberships": 3, "bytes": 56},
+            {"radius": 2, "empty_rows": 2, "memberships": 5, "bytes": 80},
+            {"radius": 4, "empty_rows": 2, "memberships": 6, "bytes": 92},
+        ]
+        assert report["legal_rows"] == 3
+        assert report["distinct_rows"] == 3
+        assert report["largest_multiplicity"] == 1
+
+        env.step(0)
+        terminal, _, done, _, _ = env.step(1)
+        assert done
+        calls = problem.evaluator.calls
+        final = neighborhood_summary(features, prepared, terminal)
+        assert problem.evaluator.calls == calls
+        assert final["radii"] == report["radii"]
+        assert final["legal_rows"] == 0
+        assert final["distinct_rows"] == 0
+        assert final["largest_multiplicity"] == 0
+    finally:
+        env.close()
+
+
 def test_grid_neighborhood_preserves_eight_neighbor_diagonal_lengths():
     landscape = connectivity_landscape([[0, 0], [0, 1]], [[800, 800], [800, 1]], 100)
     units = Units(landscape.shape, ids=(9,), cells=[0], fractions=[1], starts=[0, 1])

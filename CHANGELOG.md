@@ -4,6 +4,23 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.11.0
+
+14 December 2026.
+
+- **Restoration observations.** Set `neighborhood_metric: grid` to count
+  grid steps for `surroundings` and `plan_surroundings`. The default,
+  `starting_cost`, uses the starting resistance. A given plan scores
+  the same either way. Start a new run to switch.
+- **Saved runs.** When you continue or judge a run, the loader checks
+  `neighborhood_metric` in `first_gains.json` against `settings.json`
+  and refuses a mismatch. Only grid runs add the key to
+  `first_gains.json`. A missing key in either file means `starting_cost`.
+- **Memory.** Building the sparse neighbourhood matrices uses less
+  temporary memory. The finished matrices take the same space as before.
+  A wide radius can cover most of the landscape, and each sampling
+  worker and judge can hold a separate copy.
+
 ## 0.10.0
 
 13 December 2026.
