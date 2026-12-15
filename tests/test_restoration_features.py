@@ -1,5 +1,9 @@
 """Known polygon features, runner transport and one real random episode."""
 
+from copy import deepcopy
+from dataclasses import replace
+from weakref import ref
+
 import numpy as np
 import pytest
 from ray import cloudpickle
@@ -9,9 +13,12 @@ from augurl.evaluate import Indicators
 from augurl.families.connectivity.features import RestorationFeatures
 from augurl.families.connectivity.landscape import Restore, connectivity_landscape
 from augurl.families.connectivity.recipe import training_recipe
+from augurl.families.designation.features import designation_features
 from augurl.objective import Objective, Term
 from augurl.problem import Problem, Score
 from augurl.rl.env import AugurlEnv
+from augurl.rl.named import UnitFeatures
+from augurl.rl.train import build_training_config
 
 
 class CountHabitat:
@@ -58,6 +65,259 @@ def polygon_problem(order=(0, 1, 2, 3), intervention_type=Restore):
         CountHabitat(),
         Objective(terms=(Term("habitat"),)),
     )
+
+
+class AnnotatedFeatures(RestorationFeatures):
+    __slots__ = ("label",)
+
+
+@pytest.mark.parametrize("metric", ["starting_cost", "grid"])
+def test_named_restoration_order_id_join_and_warm_factory(metric, monkeypatch):
+    template = polygon_problem()
+    problem = replace(
+        template,
+        budget=Budget({"selections": 2, "money": 8}),
+        interventions={"restore": Restore({99, 7, 42}, 1, costs={"selections": 1, "money": 2})},
+    )
+    base = RestorationFeatures(
+        groups=RestorationFeatures.GROUPS[::-1], attributes=("unused", "quality"), neighborhood_metric=metric
+    )
+    calls = problem.evaluator.calls
+    seen = []
+
+    def selected(view):
+        seen.append(view.balances)
+        return view.ids, view.selected.astype(int)
+
+    features = UnitFeatures(
+        problem,
+        base,
+        static=[("survey", lambda p: [(7, 0), (13, 1), (99, 2), (42, 3)])],
+        per_step=[("chosen", selected)],
+        definition="sites_v1",
+    )
+    assert features.columns.units == (
+        "selected",
+        "available",
+        "restorable_cells",
+        "starting_fraction",
+        "mean_resistance",
+        "surroundings_quarter",
+        "surroundings_half",
+        "surroundings_full",
+        "plan_surroundings_quarter",
+        "plan_surroundings_half",
+        "plan_surroundings_full",
+        "first_gain",
+        "attribute:unused",
+        "attribute:quality",
+        "relative_cost",
+        "survey",
+        "chosen",
+    )
+    assert features.columns.globals == ("remaining:money", "remaining:selections", "selected_fraction")
+    assert features.columns.recipe == ("restoration-v1", ("restore",), (metric, (4, 0.5, 0.5, 8)), 1, "sites_v1")
+    assert problem.evaluator.calls == calls
+    assert seen == []
+    rows, glob = features(problem, problem.initial_score)
+    assert problem.evaluator.calls == calls + 3
+    native, native_global = base(problem, problem.initial_score)
+    np.testing.assert_array_equal(rows[:, :-2], native)
+    np.testing.assert_array_equal(rows[:, -2], [2, 0, 3, 1])
+    np.testing.assert_array_equal(rows[:, -1], 0)
+    np.testing.assert_array_equal(glob, native_global)
+    plan = problem.apply(Plan(), ("restore", 99))
+    after = Score(plan, problem.render(plan), None, float("nan"))
+    changed, balances = features(problem, after)
+    assert seen == [(("money", 8), ("selections", 2)), (("money", 6), ("selections", 1))]
+    np.testing.assert_array_equal(changed[:, -1], [1, 0, 0, 0])
+    np.testing.assert_array_equal(balances, [0.75, 0.5, 0.25])
+    factory, worker = cloudpickle.loads(cloudpickle.dumps((lambda: problem, features)))
+    copied = factory()
+    monkeypatch.setattr("augurl.families.connectivity.features.grid_graph", lambda state: pytest.fail("rebuilt graph"))
+    np.testing.assert_array_equal(worker(copied, copied.initial_score)[0], rows)
+    assert copied.evaluator.calls == calls + 3
+    for item in (copied, problem, template):
+        item.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "attributes",
+        "groups",
+        "metric",
+        "kernel_distance",
+        "kernel_probability",
+        "min_probability",
+        "movement_neighbourhood",
+        "unknown",
+    ],
+)
+def test_named_restoration_refuses_stale_preparations_before_and_after_wrapping_and_transport(change):
+    problem = polygon_problem()
+    base = RestorationFeatures(groups=("attributes", "surroundings"), attributes=("quality", "unused"))
+    prepared = base.prepare(problem)
+    features = UnitFeatures(problem, base)
+    if change == "attributes":
+        base.attributes = base.attributes[::-1]
+    elif change == "groups":
+        base.groups = frozenset({"attributes", "plan_surroundings"})
+    elif change == "metric":
+        base.neighborhood_metric = "grid"
+    elif change == "unknown":
+        del prepared.layout
+    else:
+        settings = {
+            "kernel_distance": 3,
+            "kernel_probability": 0.25,
+            "min_probability": 0.1,
+            "movement_neighbourhood": 4,
+        }
+        problem.evaluator.recipe = replace(problem.evaluator.recipe, **{change: settings[change]})
+    with pytest.raises(ValueError, match="layout|movement"):
+        UnitFeatures(problem, base)
+    with pytest.raises(ValueError, match="layout|movement"):
+        features(problem, problem.initial_score)
+    copied, worker = cloudpickle.loads(cloudpickle.dumps((problem, features)))
+    with pytest.raises(ValueError, match="layout|movement"):
+        worker(copied, copied.initial_score)
+    copied.close()
+    problem.close()
+
+
+def test_named_restoration_checks_cold_recipes_interventions_and_final_width():
+    problem = polygon_problem()
+    base = RestorationFeatures(groups=("plan_surroundings",))
+    features = UnitFeatures(problem, base)
+    other = UnitFeatures(problem, RestorationFeatures(groups=("plan_surroundings",), neighborhood_metric="grid"))
+    assert features.columns.units == other.columns.units
+    assert features.columns.recipe != other.columns.recipe
+    with pytest.raises(ValueError, match="designation"):
+        UnitFeatures(problem, designation_features)
+    with pytest.raises(ValueError, match="standard"):
+        UnitFeatures(problem, AnnotatedFeatures())
+    with pytest.raises(ValueError, match="reserved"):
+        UnitFeatures(problem, base, static=[("Plan_surroundings_Full", sum)], definition="v1")
+    renamed = polygon_problem(intervention_type=Replant)
+    changed = polygon_problem()
+    changed.evaluator.recipe = training_recipe(3, 0.5, min_probability=0.5)
+    for invalid in [renamed, changed]:
+        with pytest.raises(ValueError, match="recipe"):
+            features(invalid, invalid.initial_score)
+        invalid.close()
+    prepared = base.prepare(problem)
+    prepared.rows = np.column_stack((prepared.rows, np.zeros(4)))
+    with pytest.raises(ValueError, match="shapes"):
+        features(problem, problem.initial_score)
+    problem.close()
+
+
+@pytest.mark.parametrize("metric", ["starting_cost", "grid"])
+def test_release_only_discarded_preparations_and_reuse_live_rows(metric, monkeypatch):
+    features = AnnotatedFeatures(attributes=("unused", "quality"), neighborhood_metric=metric)
+    features.label = "preview"
+    kept = polygon_problem()
+    expected, expected_global = features(kept, kept.initial_score)
+    warm = features.prepare(kept)
+    assert warm.layout == (frozenset(features.GROUPS), ("unused", "quality"), metric, (4, 0.5, 0.5, 8))
+    for order in [(2, 0, 3, 1), (3, 2, 1, 0)]:
+        other = polygon_problem(order)
+        actual, _ = features(other, other.initial_score)
+        np.testing.assert_array_equal(actual, expected[list(order)])
+        problem_ref = ref(other)
+        rows_ref = ref(features.prepare(other).rows)
+        other.close()
+        del other
+        assert problem_ref() is None
+        assert features.prepare(kept) is warm
+        assert rows_ref() is None
+    calls = kept.evaluator.calls
+    factory, transported = cloudpickle.loads(cloudpickle.dumps((lambda: kept, features)))
+    copied = factory()
+    monkeypatch.setattr("augurl.families.connectivity.features.grid_graph", lambda state: pytest.fail("rebuilt graph"))
+    for builder, problem in [(features, kept), (transported, copied)]:
+        assert builder.label == "preview"
+        rows, glob = builder(problem, problem.initial_score)
+        np.testing.assert_array_equal(rows, expected)
+        np.testing.assert_array_equal(glob, expected_global)
+        assert problem.evaluator.calls == calls
+        problem.close()
+
+
+@pytest.mark.parametrize("algorithm", ["ppo", "impala"])
+@pytest.mark.parametrize("gains", ["computed", "supplied", "legacy"])
+def test_config_copy_keeps_preview_problem_and_copies_arrays(algorithm, gains, monkeypatch):
+    problem = polygon_problem()
+    features = AnnotatedFeatures()
+    features.label = "preview"
+    if gains != "computed":
+        features.supply_first_gains(problem, [4, 3, 2, 0])
+    if gains == "legacy":
+        features._prepared = [(problem, features.prepare(problem))]
+        features._first_gains = tuple(features._first_gains)
+    expected, expected_global = features(problem, problem.initial_score)
+    warm = features.prepare(problem)
+    calls = problem.evaluator.calls
+    config = build_training_config(lambda: problem, algorithm=algorithm, feature_function=features)
+    copied = config.copy(copy_frozen=False).env_config
+    assert copied["problem_factory"]() is problem
+    builder = copied["feature_function"]
+    assert builder is not features
+    assert builder.label == features.label
+    monkeypatch.setattr("augurl.families.connectivity.features.grid_graph", lambda state: pytest.fail("rebuilt graph"))
+    prepared = builder.prepare(problem)
+    assert prepared is not warm
+    assert not np.shares_memory(prepared.rows, warm.rows)
+    assert not np.shares_memory(prepared.neighborhoods[1].data, warm.neighborhoods[1].data)
+    rows, glob = builder(problem, problem.initial_score)
+    np.testing.assert_array_equal(rows, expected)
+    np.testing.assert_array_equal(glob, expected_global)
+    assert problem.evaluator.calls == calls
+    with pytest.raises(ValueError, match="once before"):
+        builder.supply_first_gains(problem, [0] * 4)
+    if gains != "computed":
+        np.testing.assert_array_equal(rows[:, -1], [4, 3, 2, 0])
+        assert builder._first_gains[0] is problem
+        assert not np.shares_memory(builder._first_gains[1], features._first_gains[1])
+        other = polygon_problem()
+        with pytest.raises(ValueError, match="another problem"):
+            builder.prepare(other)
+        other.close()
+    problem.close()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_late_supply_stays_forbidden_after_last_problem_dies(legacy):
+    features = RestorationFeatures()
+    problem = polygon_problem()
+    prepared = features.prepare(problem)
+    if legacy:
+        features._prepared = [(problem, prepared)]
+        assert features.prepare(problem) is prepared
+    key = ref(problem)
+    problem.close()
+    del problem
+    assert key() is None
+    other = polygon_problem()
+    for builder in (features, deepcopy(features), cloudpickle.loads(cloudpickle.dumps(features))):
+        with pytest.raises(ValueError, match="once before"):
+            builder.supply_first_gains(other, [0] * 4)
+    other.close()
+
+
+def test_failed_preparation_can_be_retried_with_supplied_gains(monkeypatch):
+    problem = polygon_problem()
+    features = RestorationFeatures()
+    with monkeypatch.context() as patch:
+        patch.setattr(CountHabitat, "evaluate", lambda self, state: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            features.prepare(problem)
+    features.supply_first_gains(problem, [4, 3, 2, 0])
+    with pytest.raises(ValueError, match="once before"):
+        features.supply_first_gains(problem, [0] * 4)
+    np.testing.assert_array_equal(features.prepare(problem).rows[:, -1], [4, 3, 2, 0])
+    problem.close()
 
 
 def test_supplied_first_gains_match_computed_rows_and_refuse_wrong_problem_or_length():

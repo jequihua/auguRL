@@ -30,6 +30,54 @@ environment active.
 The [settings reference](../reference/settings.md) lists the other fields,
 their defaults and the values they accept.
 
+## Add a Measurement from a CSV File
+
+To give the policy a fixed measurement such as betweenness, put
+`sites.csv` in the case folder. Add this line to the settings of a
+new run. Omit it to use the preset alone.
+
+```yaml
+feature_table: {file: sites.csv, columns: [betweenness], definition: links_v1}
+```
+
+For example, take five candidates with the undirected links
+`0–1`, `0–2` and `1–3`. Candidate `4` is isolated. Give every link
+unit cost and keep the graph fixed at the start of the run. For each
+candidate, count the shortest paths between unordered pairs of other
+candidates that pass through it. Ignore disconnected pairs and use
+the raw counts without normalisation. Two paths pass through `0`,
+from `2` to `1` and from `2` to `3`. Supply the results yourself.
+
+```text
+unit_id,betweenness
+2,0
+0,2
+4,0
+1,2
+3,0
+```
+
+Record which sites the nodes represent, how you chose the edges,
+their direction and costs, the observation date, and how you handle
+endpoints, tied paths and normalisation. File order says nothing about
+geography. Match `unit_id` to the numeric `candidate_` field or, if
+absent, `id`. Include every candidate once, even an unavailable one.
+The policy gets the measurements in `columns` order after the preset.
+The CSV adds no ID column. The separate `attributes` group can include
+identifiers.
+
+The first launch reads the CSV before scoring individual candidates.
+Once it saves the table in [`first_gains.json`](../reference/run-folder.md#first-gains),
+you can remove the CSV. Continuation and judging use the saved values.
+A retry before that write needs the CSV again. Keep `first_gains.json`
+with `summary.json`, which holds the checksum. Start a fresh run for
+different values, column order, file or definition.
+
+Allow space in the run folder for the selected values and memory for
+a copy on each sampling worker. Leave sensitive columns out of a run
+you intend to share. [Compare the plans](../concepts/training.md#compare-observations)
+before deciding whether the measurement helps.
+
 ## Choose the Algorithm
 
 PPO trains the policy by default. To train with IMPALA, add this line

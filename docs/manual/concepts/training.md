@@ -38,7 +38,7 @@ For candidate polygons in a restoration case, the policy sees a row per
 candidate. The `plan` features always show whether each candidate has
 been selected and whether it is available. Across the whole case the
 policy sees the share left of each account of the budget and the share
-of candidates selected. With money in the budget, each row ends with
+of candidates selected. With money in the budget, the preset ends with
 the candidate's cost as a share of the money budget. The `unit_valid_mask`
 distinguishes real rows from padding.
 
@@ -51,7 +51,12 @@ distinguishes real rows from padding.
 | `attributes` | Numeric columns from the candidates file, in their original units. These columns exclude the cost the loader keeps as `restoration_cost`. |
 
 The [training settings](../reference/settings.md#the-training) include the
-first four feature groups by default.
+first four feature groups by default. You can append
+[measurements by candidate ID](../guides/train.md#add-a-measurement-from-a-csv-file)
+or [compute columns in Python](../guides/own-problem.md#inspect-unit-observations-before-training).
+An observation gives the policy information for a choice. For the
+same sequence of choices, adding a column leaves scores and rewards
+unchanged.
 
 ### Distance around a restoration candidate
 
@@ -100,12 +105,29 @@ which cells lie within each radius.
 Compare restoration rows where both `observation["action_mask"]` and
 `observation["unit_valid_mask"]` are one. Two candidates can have
 identical observation rows even when their gains differ.
-Distinct rows can become equal when the network
-rescales the values logarithmically and rounds them to the precision
-of its weights.
+The network applies a signed logarithm to each row and whole-plan
+value. It takes the natural logarithm of one plus the absolute value
+and restores the sign. Distinct inputs can become equal when it
+converts the result to the precision of its weights.
 Different inputs can still earn the same rating. Counting duplicate
 rows cannot tell you whether the highest legal rating is tied or
 whether the policy can reach an optimal plan.
+
+### Compare observations
+
+To test a column, train separate policies with and without it. Use
+only information available at the time of each choice. Fit any
+scaling on training data alone. Match the training landscapes, seeds,
+algorithm, settings and sampling work. Record elapsed time including
+preparation. An extra column can cost time without improving the plans.
+
+Keep test landscapes untouched until you have fixed the comparison.
+On each, score both policies and a simple rule such as choosing the
+largest immediate gain. Use the same budget, scorer and recipe for all
+three. Compare the spread of scores across seeds and landscapes.
+One map cannot establish how well a policy transfers. Results on
+made-up problems depend on how you generated them and may change
+with real costs or habitat patterns.
 
 ## Rewards and Their Scale
 

@@ -62,7 +62,17 @@ These settings govern policy updates, rewards and the information the policy see
 | `reward_scale` | `initial_objective` | `initial_objective` for a positive empty-plan objective, `static` for any case | Scale rewards by the empty-plan objective or by the problem's fixed scale, respectively. |
 | `seed` | `42` | Integer from `0` to `4294967295` inclusive | Run seed. On the first launch, the seed plus `num_env_runners` must also fit in this range. |
 | `neighborhood_metric` | `starting_cost` | `starting_cost`, `grid` | For `surroundings` and `plan_surroundings`, `starting_cost` uses the starting resistance and `grid` counts grid steps. Both preserve barriers and leave scoring unchanged. Wider neighbourhoods can use more memory per worker and during judging. Start a new run to switch, even if you omit both groups. |
-| `feature_groups` | `[geometry, surroundings, plan_surroundings, first_gain]` | List drawn from `plan`, `geometry`, `surroundings`, `plan_surroundings`, `first_gain`, `attributes`. Both surroundings groups require a scorer with an eight-neighbour connectivity recipe. Use `first_gain` only when the empty-plan objective is nonzero. | Candidate features for the policy. Plan features are always present, even with `[]`. The `attributes` group adds the numeric columns of the candidates file. Without `first_gain`, a new run skips scoring candidates on their own. |
+| `feature_table` | `null` | Mapping with `file`, `columns` and `definition`, or `null` | Append the selected CSV measurements in the listed order after the preset. Omit or set to `null` for no additions. |
+| `feature_groups` | `[geometry, surroundings, plan_surroundings, first_gain]` | List drawn from `plan`, `geometry`, `surroundings`, `plan_surroundings`, `first_gain`, `attributes`. Both surroundings groups require a scorer with an eight-neighbour connectivity recipe. Use `first_gain` only when the empty-plan objective is nonzero. | Candidate features for the policy. Plan features are always present, even with `[]`. The `attributes` group adds numeric candidate fields independently of the CSV and can include identifiers. Without `first_gain`, a new run skips scoring candidates on their own. |
+
+For `feature_table`, give a CSV filename in the case folder, a nonempty
+list of column names and a version label for their meaning and units.
+The UTF-8 file needs a header and one row per candidate, including those
+you cannot select. Use `unit_id` to match the numeric `candidate_` field
+or, in its absence, `id`. Write IDs as nonnegative integers without
+leading zeros. The policy receives only the named measurements from the
+CSV. Each must be a finite decimal number. Start a new run to change the
+values or the declaration.
 
 The keys in `algorithm_options` are the training keywords of the chosen
 algorithm in RLlib. PPO takes `clip_param`, `entropy_coeff` and `lambda_`,

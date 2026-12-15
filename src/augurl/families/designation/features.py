@@ -5,12 +5,16 @@ import numpy as np
 from augurl.core import Protect
 from augurl.problem import Problem, Score
 
-from .habitat import HabitatEvaluator, habitat_indicator_name
+from .habitat import HabitatEvaluator, _protected_amounts, habitat_indicator_name
 from .shortfall import ShortfallObjective
 
 
 def designation_features(problem: Problem, score: Score) -> tuple[np.ndarray, np.ndarray]:
-    """Build the per-unit and whole-problem observations for a designation plan.
+    """Build designation observations from the last recorded habitat amounts.
+
+    With `end_only` scoring, the amounts stay at their initial values until
+    the plan is complete. Selection, availability and balances follow the
+    current plan at every step.
 
     Parameters
     ----------
@@ -46,7 +50,48 @@ def designation_features(problem: Problem, score: Score) -> tuple[np.ndarray, np
         intervention, their feature names differ, or its budget and charges
         do not use the single money account.
     """
+    return _designation_features(problem, score, current=False)
+
+
+def designation_plan_features(problem: Problem, score: Score) -> tuple[np.ndarray, np.ndarray]:
+    """Show the current shortfall even between evaluations of a designation plan.
+
+    Each call sums the habitat amounts of all protected units, counting
+    each unit once. This adds work at each step without requesting a score
+    or changing when the policy earns a reward.
+
+    Parameters
+    ----------
+    problem : Problem
+        Protection problem with a single money account, the standard
+        `HabitatEvaluator` and the standard `ShortfallObjective`.
+    score : Score
+        Current plan and rendered state. The recorded indicators can
+        belong to an earlier step.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, numpy.ndarray]
+        Unpadded unit rows and a global vector in the order used by
+        `designation_features`. Contributions, gains, gain per cost and
+        shortfalls use the current protected amounts.
+
+    Raises
+    ------
+    ValueError
+        The problem violates the requirements of `designation_features`,
+        uses a subclass of the evaluator or objective, names an unknown
+        protected unit or gives a nonfinite habitat total.
+    """
+    return _designation_features(problem, score, current=True)
+
+
+def _designation_features(problem, score, *, current):
     evaluator, objective = problem.evaluator, problem.objective
+    if current and (type(evaluator) is not HabitatEvaluator or type(objective) is not ShortfallObjective):
+        raise ValueError(
+            "designation_plan_features requires HabitatEvaluator and ShortfallObjective without subclasses"
+        )
     if (
         not isinstance(evaluator, HabitatEvaluator)
         or not isinstance(objective, ShortfallObjective)
@@ -70,7 +115,14 @@ def designation_features(problem: Problem, score: Score) -> tuple[np.ndarray, np
     budget = problem.budget.limits["money"]
     scale = budget if budget > 0 else 1.0
     targets = np.asarray([objective.targets[feature] for feature in evaluator.features])
-    credited = np.asarray([score.indicators.values[habitat_indicator_name(feature)] for feature in evaluator.features])
+    if current:
+        credited = _protected_amounts(evaluator, score.state)
+        if not np.isfinite(credited).all():
+            raise ValueError("protected habitat totals must be finite")
+    else:
+        credited = np.asarray(
+            [score.indicators.values[habitat_indicator_name(feature)] for feature in evaluator.features]
+        )
     residual = np.maximum(0.0, targets - credited)
     amounts = np.divide(evaluator.amounts, targets, out=np.zeros_like(evaluator.amounts), where=targets > 0)
     contribution = np.divide(

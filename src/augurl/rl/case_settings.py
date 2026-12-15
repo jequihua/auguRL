@@ -25,6 +25,8 @@ from augurl.families.connectivity.graphab import graphab_paths
 from augurl.families.connectivity.recipe import ConnectivityRecipe, study_recipe, training_recipe
 from augurl.io.config import SettingsLoader, TrainingSettings, _plain, _read_only, _time_limit
 
+from .case_table import FeatureTable
+
 _BUILTIN_PRODUCERS = ("reference", "graphab")
 _PositiveCost = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
@@ -126,11 +128,14 @@ class CaseTrainingSettings(TrainingSettings):
         `"starting_cost"`, uses the starting resistance. `"grid"` counts
         grid steps. Both preserve barriers and leave scoring unchanged.
         Start a new run to change this setting.
+    feature_table : FeatureTable or None
+        Fixed measurements from a CSV file in the case folder, appended
+        after the preset in the listed order. Omit for no additions.
     feature_groups : tuple of str
         Polygon features supplied to the policy. The defaults are
         `geometry`, `surroundings`, `plan_surroundings` and `first_gain`.
-        Plan features are always present. An empty tuple keeps only
-        those features. `attributes` adds the numeric columns of the candidates file.
+        Plan features are always present. An empty tuple omits the other
+        preset groups. `attributes` adds numeric candidate fields, including IDs.
     num_env_runners : int or Literal["auto"]
         Number of remote sampling workers, from 0 to 4096, or `auto`
         to leave one processor for the main process. Zero samples in the
@@ -215,6 +220,7 @@ class CaseTrainingSettings(TrainingSettings):
     start_timeout_s: Annotated[float | Literal["auto"], _time_limit("start_timeout_s")] = "auto"
     seed: int = Field(default=42, ge=0, lt=2**32)
     neighborhood_metric: Literal["starting_cost", "grid"] = "starting_cost"
+    feature_table: FeatureTable | None = None
     feature_groups: tuple[str, ...] = ("geometry", "surroundings", "plan_surroundings", "first_gain")
     max_drop_fraction: float = Field(default=0.05, ge=0, le=0.05, allow_inf_nan=False)
     reward_scale: Literal["static", "initial_objective"] = "initial_objective"

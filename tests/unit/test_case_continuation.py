@@ -1,49 +1,32 @@
 """A refused launch preserves the durable state of the original run."""
 
 import json
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
+import torch
 import yaml
 from learner_algorithm import algorithm_with_learner
+from ray.rllib.core.columns import Columns
 
 from augurl import __version__
 from augurl.__main__ import main
 from augurl.io.synthetic import write_synthetic_case
-from augurl.rl import case_training, run_training
+from augurl.rl import case_features, case_judging, case_training, run_training
 from augurl.rl.case_judging import _published_checkpoint
 from augurl.rl.case_settings import CaseTrainingSettings
 
 
 @pytest.fixture
-def completed(tmp_path, monkeypatch, request):
-    folder = tmp_path / "run"
-    settings = CaseTrainingSettings(
-        case_folder=tmp_path / "case",
-        run_folder=folder,
-        budget=2,
-        distance=6,
-        iterations=1,
-        hours=1,
-        seed=2**32 - 1,
-        **getattr(request, "param", {}),
-    )
-
+def mock_session(monkeypatch):
     def save(path, **kwargs):
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
         (path / "saved").write_text("complete")
         return str(path)
-
-    def prepare(settings, *, reuse_gains):
-        gains = settings.run_folder / "first_gains.json"
-        if reuse_gains:
-            assert gains.read_bytes() == b"{}"
-        else:
-            gains.write_bytes(b"{}")
-        return lambda: None, None
 
     module = MagicMock()
     module.save_to_path.side_effect = save
@@ -52,7 +35,6 @@ def completed(tmp_path, monkeypatch, request):
     session = MagicMock()
     session.return_value.__enter__.return_value = algorithm
     monkeypatch.setattr(run_training, "training_session", session)
-    monkeypatch.setattr(case_training, "prepare_case", prepare)
     monkeypatch.setattr(run_training, "library_versions", lambda: {})
     monkeypatch.setattr(
         run_training,
@@ -66,8 +48,344 @@ def completed(tmp_path, monkeypatch, request):
             "undelivered_episodes_iteration": 0,
         },
     )
+    return algorithm
+
+
+@pytest.fixture
+def completed(tmp_path, monkeypatch, request, mock_session):
+    settings = CaseTrainingSettings(
+        case_folder=tmp_path / "case",
+        run_folder=tmp_path / "run",
+        budget=2,
+        distance=6,
+        iterations=1,
+        hours=1,
+        seed=2**32 - 1,
+        **getattr(request, "param", {}),
+    )
+
+    def prepare(settings, *, reuse_gains):
+        gains = settings.run_folder / "first_gains.json"
+        if reuse_gains:
+            assert gains.read_bytes() == b"{}"
+        else:
+            gains.write_bytes(b"{}")
+        return lambda: None, None
+
+    monkeypatch.setattr(case_training, "prepare_case", prepare)
+    algorithm = mock_session
     summary = case_training.train_case(settings)
     return settings, summary, algorithm
+
+
+@pytest.fixture
+def table_settings(tmp_path):
+    folder = write_synthetic_case(tmp_path / "case", 5, 42)
+    (folder / "sites.csv").write_text("unit_id,a,b\n2,3,7\n1,2,6\n3,4,8\n0,1,5\n")
+    return CaseTrainingSettings(
+        case_folder=folder,
+        run_folder=tmp_path / "run",
+        budget=2,
+        distance=6,
+        iterations=1,
+        hours=1,
+        feature_table={"file": "sites.csv", "columns": ["b", "a"], "definition": "sites_v1"},
+    )
+
+
+def _judge(settings):
+    return case_judging.judge_case(settings.run_folder, draws=0, random_plans=0, use_graphab=False)
+
+
+@pytest.mark.parametrize("algorithm", ["ppo", "impala"])
+def test_training_best_continuation_and_judging_read_original_rows(
+    table_settings, mock_session, monkeypatch, algorithm
+):
+    settings = table_settings.model_copy(update={"algorithm": algorithm, "best_policy_every": 1})
+    folder = settings.run_folder
+    policy = MagicMock()
+    policy.forward_inference.return_value = {Columns.ACTION_DIST_INPUTS: torch.arange(4)[None]}
+    monkeypatch.setattr(case_judging, "_load_policy", lambda path: policy)
+    source = settings.case_folder / "sites.csv"
+    expected = [[5, 1], [6, 2], [7, 3], [8, 4]]
+
+    def check_at_start(*args, **kwargs):
+        digest = json.loads((folder / "first_gains.json").read_bytes())["feature_table"]["sha256"]
+        assert json.loads((folder / "summary.json").read_bytes())["feature_table_sha256"] == digest
+        if source.exists():
+            source.unlink()
+        return mock_session
+
+    run_training.training_session.return_value.__enter__.side_effect = check_at_start
+    first = case_training.train_case(settings)
+    assert first["scores_first_gains"] == 4
+    assert first["scores_best_policy"] == 1
+    assert first["best"]["iteration"] == 1
+    resumed = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    assert resumed["scores_first_gains"] == 4
+    assert resumed["scores_best_policy"] == 2
+    assert resumed["feature_table_sha256"] == first["feature_table_sha256"]
+    assert mock_session.train.call_count == 2
+    for call in run_training.training_session.call_args_list:
+        config = call.args[0].env_config
+        with closing(config["problem_factory"]()) as problem:
+            rows, _ = config["feature_function"](problem, problem.initial_score)
+            np.testing.assert_array_equal(rows[:, -2:], expected)
+    assert _judge(settings)["plans"][0]["polygons"] == [3, 2]
+    assert policy.forward_inference.call_count == 6
+    for call in policy.forward_inference.call_args_list:
+        np.testing.assert_array_equal(call.args[0][Columns.OBS]["units"][0, :, -2:], expected)
+
+
+@pytest.mark.parametrize("published", [False, True])
+@pytest.mark.parametrize("workers, first", [(0, 4), (2, 4), (0, 0)])
+def test_retry_either_side_of_atomic_gains_write(table_settings, mock_session, monkeypatch, published, workers, first):
+    settings = table_settings.model_copy(update={"num_env_runners": workers})
+    if not first:
+        settings = settings.model_copy(update={"feature_groups": ()})
+    folder = settings.run_folder
+    write = case_features.write_json
+
+    def score(factory, actions, processes, work):
+        assert processes == 2
+        return [1.0] * len(actions), 0.0
+
+    monkeypatch.setattr("augurl.io.config.available_processors", lambda: 3)
+    monkeypatch.setattr(case_features, "_score_in_processes", score)
+
+    def interrupt(path, data):
+        if path.name != "first_gains.json":
+            return write(path, data)
+        if published:
+            write(path, data)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case_features, "write_json", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_training.train_case(settings)
+    assert (folder / "first_gains.json").exists() is published
+    summary = json.loads((folder / "summary.json").read_bytes())
+    assert summary["iterations"] == 0
+    assert "feature_table_sha256" not in summary
+    assert summary["scores_first_gains"] == 0
+    assert summary["scores_empty_plan"] == 0
+    assert summary["scores_total"] == 0
+    mock_session.train.assert_not_called()
+    source = settings.case_folder / "sites.csv"
+    if published:
+        source.unlink()
+        path = folder / "first_gains.json"
+        original = path.read_bytes()
+        path.write_text(json.dumps(json.loads(original) | {"processes": -1}))
+        with pytest.raises(ValueError, match="processes"):
+            case_training.train_case(settings, continue_run=True)
+        refused = json.loads((folder / "summary.json").read_bytes())
+        assert "feature_table_sha256" not in refused
+        assert refused["scores_total"] == 0
+        run_training.training_session.assert_not_called()
+        path.write_bytes(original)
+        _, features = case_features.prepare_case(settings, reuse_gains=True)
+        assert features.table.sha256 == json.loads(original)["feature_table"]["sha256"]
+        assert "feature_table_sha256" not in json.loads((folder / "summary.json").read_bytes())
+        run_training.training_session.side_effect = RuntimeError("stopped after binding")
+        with pytest.raises(RuntimeError, match="stopped after binding"):
+            case_training.train_case(settings, continue_run=True)
+        rebound = json.loads((folder / "summary.json").read_bytes())
+        assert rebound["iterations"] == 0
+        assert rebound["feature_table_sha256"] == features.table.sha256
+        assert rebound["scores_first_gains"] == first
+        assert rebound["scores_empty_plan"] == 2 + workers
+        assert rebound["scores_total"] == first + 2 + workers
+        run_training.training_session.side_effect = None
+    else:
+        source.write_text(source.read_text().replace("0,1,5", "0,1,9"))
+    resumed = case_training.train_case(settings, continue_run=True)
+    record = json.loads((folder / "first_gains.json").read_bytes())
+    assert record["processes"] == workers
+    assert record["feature_table"]["values"][0] == [5 if published else 9, 1]
+    assert resumed["feature_table_sha256"] == record["feature_table"]["sha256"]
+    assert resumed["scores_first_gains"] == first
+    assert resumed["scores_empty_plan"] == (3 if published else 1) + workers
+    assert resumed["scores_total"] == first + (3 if published else 1) + workers
+    mock_session.train.assert_called_once()
+
+
+@pytest.mark.parametrize("first", [4, 0])
+@pytest.mark.parametrize("bound", [False, True])
+def test_retry_either_side_of_summary_binding(table_settings, mock_session, monkeypatch, first, bound):
+    settings = table_settings if first else table_settings.model_copy(update={"feature_groups": ()})
+    path = settings.run_folder / "summary.json"
+    write = run_training.write_json
+
+    def interrupt(target, data):
+        # A hard stop also prevents the launch's final write from repairing the summary.
+        if target == path and "feature_table_sha256" in data:
+            if bound and data["status"] == "training":
+                write(target, data)
+            raise KeyboardInterrupt
+        write(target, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_training, "write_json", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_training.train_case(settings)
+    run_training.training_session.assert_not_called()
+    before = path.read_bytes()
+    summary = json.loads(before)
+    assert summary["iterations"] == 0
+    assert ("feature_table_sha256" in summary) is bound
+    assert summary["scores_first_gains"] == (first if bound else 0)
+    assert summary["scores_empty_plan"] == int(bound)
+    assert summary["scores_total"] == (first + 1 if bound else 0)
+    (settings.case_folder / "sites.csv").unlink()
+    _, features = case_features.prepare_case(settings, reuse_gains=True)
+    assert path.read_bytes() == before
+    resumed = case_training.train_case(settings, continue_run=True)
+    assert resumed["feature_table_sha256"] == features.table.sha256
+    assert resumed["scores_first_gains"] == first
+    assert resumed["scores_empty_plan"] == 2
+    assert resumed["scores_best_policy"] == 0
+    assert resumed["scores_total"] == first + 2
+    mock_session.train.assert_called_once()
+
+
+@pytest.mark.parametrize("first", [4, 0])
+@pytest.mark.parametrize(
+    "missing", ["feature_table_sha256", "scores_first_gains", "scores_empty_plan", "scores_best_policy", "scores_total"]
+)
+def test_bound_zero_iteration_table_needs_complete_summary(table_settings, mock_session, first, missing):
+    settings = table_settings if first else table_settings.model_copy(update={"feature_groups": ()})
+    run_training.training_session.side_effect = RuntimeError("stopped after binding")
+    with pytest.raises(RuntimeError, match="stopped after binding"):
+        case_training.train_case(settings)
+    run_training.training_session.side_effect = None
+    path = settings.run_folder / "summary.json"
+    summary = json.loads(path.read_bytes())
+    assert summary["iterations"] == 0
+    assert summary["scores_first_gains"] == first
+    assert summary["scores_empty_plan"] == 1
+    assert summary["scores_best_policy"] == 0
+    assert summary["scores_total"] == first + 1
+    (settings.case_folder / "sites.csv").unlink()
+    _, features = case_features.prepare_case(settings, reuse_gains=True)
+    assert features.table.sha256 == summary["feature_table_sha256"]
+
+    del summary[missing]
+    path.write_text(json.dumps(summary))
+    damaged = path.read_bytes()
+    with pytest.raises(ValueError, match=missing):
+        case_features.prepare_case(settings, reuse_gains=True)
+    with pytest.raises(ValueError, match=missing):
+        case_training.train_case(settings, continue_run=True)
+    assert path.read_bytes() == damaged
+    run_training.training_session.assert_called_once()
+    mock_session.train.assert_not_called()
+
+
+def test_bound_zero_iteration_run_cannot_reimport(table_settings, mock_session):
+    settings = table_settings
+    run_training.training_session.side_effect = RuntimeError("stopped after preparation")
+    with pytest.raises(RuntimeError, match="stopped"):
+        case_training.train_case(settings)
+    path = settings.run_folder / "summary.json"
+    before = path.read_bytes()
+    assert json.loads(before)["iterations"] == 0
+    assert "feature_table_sha256" in json.loads(before)
+    (settings.run_folder / "first_gains.json").unlink()
+    with pytest.raises(ValueError, match="first_gains.json is missing"):
+        case_training.train_case(settings, continue_run=True)
+    assert path.read_bytes() == before
+    mock_session.train.assert_not_called()
+
+
+def test_reuse_cannot_treat_a_run_with_a_lost_summary_as_standalone_preparation(table_settings, mock_session):
+    case_training.train_case(table_settings)
+    (table_settings.run_folder / "summary.json").unlink()
+    with pytest.raises(FileNotFoundError, match="summary.json"):
+        case_features.prepare_case(table_settings, reuse_gains=True)
+
+
+@pytest.mark.parametrize("fault", ["missing", "wrong", "swapped"])
+def test_both_policy_readers_require_original_binding(table_settings, mock_session, monkeypatch, fault):
+    settings = table_settings
+    folder = settings.run_folder
+    summary = case_training.train_case(settings)
+    if fault == "swapped":
+        source = settings.case_folder / "sites.csv"
+        source.write_text(source.read_text().replace("0,1,5", "0,1,9"))
+        other = settings.model_copy(update={"run_folder": folder.parent / "other"})
+        case_features.prepare_case(other)
+        (folder / "first_gains.json").write_bytes((other.run_folder / "first_gains.json").read_bytes())
+    else:
+        if fault == "missing":
+            del summary["feature_table_sha256"]
+        else:
+            summary["feature_table_sha256"] = "0" * 64
+        (folder / "summary.json").write_text(json.dumps(summary))
+    policy = MagicMock()
+    monkeypatch.setattr(case_judging, "_load_policy", lambda path: policy)
+    with pytest.raises(ValueError, match="feature_table_sha256"):
+        _judge(settings)
+    policy.forward_inference.assert_not_called()
+    with pytest.raises(ValueError, match="feature_table_sha256"):
+        case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    after = json.loads((folder / "summary.json").read_bytes())
+    assert after.get("feature_table_sha256") == summary.get("feature_table_sha256")
+    assert after["iterations"] == 1
+    run_training.training_session.assert_called_once()
+    mock_session.train.assert_called_once()
+
+
+def test_continuation_checks_table_declaration_before_launch(table_settings, mock_session):
+    settings = table_settings
+    case_training.train_case(settings)
+    path = settings.run_folder / "summary.json"
+    original = path.read_bytes()
+    for change in (None, {"file": "other.csv"}, {"columns": ("a", "b")}, {"definition": "sites_v2"}):
+        table = settings.feature_table.model_copy(update=change) if change else None
+        changed = settings.model_copy(update={"iterations": 2, "feature_table": table})
+        with pytest.raises(ValueError, match="cannot change feature_table"):
+            case_training.train_case(changed, continue_run=True)
+        assert path.read_bytes() == original
+    mock_session.train.assert_called_once()
+
+
+@pytest.mark.parametrize("fault", ["sha256", "processes"])
+def test_preparation_binds_its_own_digest_even_if_file_replaced(table_settings, mock_session, monkeypatch, fault):
+    settings = table_settings
+    prepare = case_features.prepare_case
+    returned = []
+
+    def change_file(current, **options):
+        factory, features = prepare(current, **options)
+        returned.append(features.table.sha256)
+        path = current.run_folder / "first_gains.json"
+        data = json.loads(path.read_bytes())
+        if fault == "sha256":
+            data["feature_table"]["sha256"] = "0" * 64
+        else:
+            data["processes"] = -1
+        path.write_text(json.dumps(data))
+        return factory, features
+
+    monkeypatch.setattr(case_training, "prepare_case", change_file)
+    summary = case_training.train_case(settings)
+    assert summary["feature_table_sha256"] == returned[0]
+    assert summary["feature_table_sha256"] != "0" * 64
+    assert summary["scores_empty_plan"] == 1
+    assert summary["scores_total"] == 5
+
+
+def test_old_settings_without_table_continue_without_new_data_keys(completed):
+    settings, _, _ = completed
+    path = settings.run_folder / "settings.json"
+    data = json.loads(path.read_bytes())
+    del data["feature_table"]
+    path.write_text(json.dumps(data))
+    summary = case_training.train_case(settings.model_copy(update={"iterations": 2}), continue_run=True)
+    assert "feature_table_sha256" not in summary
+    assert "feature_table" not in json.loads((settings.run_folder / "first_gains.json").read_bytes())
 
 
 @pytest.fixture

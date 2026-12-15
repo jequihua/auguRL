@@ -1,6 +1,9 @@
 """Per-unit and whole-problem observations for restoration."""
 
+from copy import deepcopy
 from dataclasses import dataclass
+from typing import NamedTuple
+from weakref import ref
 
 import numpy as np
 from scipy.sparse import csr_matrix
@@ -20,6 +23,42 @@ class _PreparedRestoration:
     plan_columns: slice
     distances: tuple[float, ...]
     evaluations: int
+    layout: tuple
+
+
+class _Preparations:
+    """Keep live problems by identity without extending their lifetime."""
+
+    def __init__(self, pairs=(), started=False):
+        self.entries = [(ref(problem), prepared) for problem, prepared in pairs]
+        self.started = started or bool(self.entries)
+
+    def lookup(self, problem):
+        self.entries = [(key, value) for key, value in self.entries if key() is not None]
+        return next((value for key, value in self.entries if key() is problem), None)
+
+    def add(self, problem, prepared):
+        self.entries.append((ref(problem), prepared))
+        self.started = True
+
+    def __reduce__(self):
+        # A factory in the same pickle can own one of these problems on the worker.
+        live = [(problem, value) for key, value in self.entries if (problem := key()) is not None]
+        return _Preparations, (live, self.started)
+
+    def __deepcopy__(self, memo):
+        # A local configuration copy uses the same problems as the original.
+        result = _Preparations(started=self.started)
+        result.entries = [(key, deepcopy(value, memo)) for key, value in self.entries if key() is not None]
+        return result
+
+
+class _FirstGains(NamedTuple):
+    problem: Problem
+    values: np.ndarray
+
+    def __deepcopy__(self, memo):
+        return _FirstGains(self.problem, self.values.copy())
 
 
 class RestorationFeatures:
@@ -69,8 +108,15 @@ class RestorationFeatures:
         self.groups = frozenset(groups)
         self.attributes = tuple(attributes)
         self.neighborhood_metric = neighborhood_metric
-        self._prepared = []
-        self._first_gains = None
+        self._prepared = _Preparations()
+        self._first_gains: tuple[Problem, np.ndarray] | None = None
+
+    def _cache(self):
+        if isinstance(self._prepared, list):  # Earlier builders stored strong pairs.
+            self._prepared = _Preparations(self._prepared)
+        if self._first_gains is not None and not isinstance(self._first_gains, _FirstGains):
+            self._first_gains = _FirstGains(*self._first_gains)
+        return self._prepared
 
     def supply_first_gains(self, problem: Problem, values):
         """Supply the first-gain column before preparing its problem.
@@ -84,13 +130,13 @@ class RestorationFeatures:
             for unavailable units. When the group is enabled, these values
             replace the singleton measurements.
         """
-        if self._prepared or self._first_gains is not None:
+        if self._cache().started or self._first_gains is not None:
             raise ValueError("first gains must be supplied once before preparation")
         gains = np.asarray(values, dtype=float)
         assert problem.units.ids is not None
         if gains.shape != (len(problem.units.ids),) or not np.isfinite(gains).all():
             raise ValueError("first gains must have one finite value per unit")
-        self._first_gains = (problem, gains.copy())
+        self._first_gains = _FirstGains(problem, gains.copy())
 
     def prepare(self, problem: Problem) -> _PreparedRestoration:
         """Prepare and cache the static parts of the observation for one problem.
@@ -115,9 +161,9 @@ class RestorationFeatures:
         """
         if self._first_gains is not None and self._first_gains[0] is not problem:
             raise ValueError("first gains belong to another problem")
-        for known, prepared in self._prepared:
-            if known is problem:
-                return prepared
+        cache = self._cache()
+        if (prepared := cache.lookup(problem)) is not None:
+            return prepared
         limits = problem.budget.limits
         restore = self._validated_restore(problem, limits)
         landscape, units = problem.landscape, problem.units
@@ -145,9 +191,23 @@ class RestorationFeatures:
             columns.extend(np.asarray(units.attributes[name], dtype=float)[:, None] for name in self.attributes)
         if money is not None:
             columns.append(money)
-        prepared = _PreparedRestoration(np.column_stack(columns), neighborhoods, plan_columns, distances, evaluations)
-        self._prepared.append((problem, prepared))
+        prepared = _PreparedRestoration(
+            np.column_stack(columns), neighborhoods, plan_columns, distances, evaluations, self._layout(problem)
+        )
+        cache.add(problem, prepared)
         return prepared
+
+    def _layout(self, problem):
+        kernel = ()
+        if self.groups & {"surroundings", "plan_surroundings"}:
+            recipe = problem.evaluator.recipe
+            kernel = (
+                recipe.kernel_distance,
+                recipe.kernel_probability,
+                recipe.min_probability,
+                recipe.movement_neighbourhood,
+            )
+        return frozenset(self.groups), tuple(self.attributes), self.neighborhood_metric, kernel
 
     def _validated_restore(self, problem, limits):
         if (

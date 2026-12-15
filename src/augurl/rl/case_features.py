@@ -29,11 +29,12 @@ from augurl.io.load import CaseIdentity
 from augurl.io.runlog import write_json
 
 from .case_settings import build_case_producer
+from .case_table import PreparedTable, add_table, load_table, read_table
 
 
 @dataclass
 class _CaseFeatures:
-    """Transport only the gains; a runner owns its own Problem and static features."""
+    """Transport the gains and selected measurements. Each runner owns its problem."""
 
     unit_ids: tuple[int, ...]
     initial_objective: float
@@ -41,6 +42,7 @@ class _CaseFeatures:
     groups: tuple[str, ...]
     identity: CaseIdentity | None = None
     neighborhood_metric: str = "starting_cost"
+    table: PreparedTable | None = None
 
     def __post_init__(self):
         self._problem = None
@@ -56,14 +58,21 @@ class _CaseFeatures:
             self.groups,
             self.identity,
             self.neighborhood_metric,
+            self.table,
         )
+
+    def check_problem(self, problem):
+        if problem.units.ids != self.unit_ids or not math.isclose(
+            problem.initial_score.objective, self.initial_objective, rel_tol=1e-9
+        ):
+            raise ValueError("case differs from the case scored for the first gains")
+        if self.table is not None and self.gains is not None:
+            if self.table.scores != len(problem.available_actions(problem.initial_score.plan)):
+                raise ValueError("scores in first_gains.json differ from the legal first choices")
 
     def __call__(self, problem, score):
         if self._problem is not problem:
-            if problem.units.ids != self.unit_ids or not math.isclose(
-                problem.initial_score.objective, self.initial_objective, rel_tol=1e-9
-            ):
-                raise ValueError("case differs from the case scored for the first gains")
+            self.check_problem(problem)
             cost_attributes = {
                 cost
                 for intervention in problem.interventions.values()
@@ -79,7 +88,10 @@ class _CaseFeatures:
             self._features = features
             self._problem = problem
         assert self._features is not None
-        return self._features(problem, score)
+        rows, glob = self._features(problem, score)
+        if self.table is not None:
+            rows = np.column_stack((rows, self.table.rows))
+        return rows, glob
 
 
 _EMPTY_READING = "empty_reading.json"
@@ -193,11 +205,16 @@ def case_problem_factory(settings, run_folder, identity=None):
     return partial(_load_training_problem, settings, run_folder, identity)
 
 
-def load_case_features(run_folder, groups, neighborhood_metric="starting_cost"):
+def load_case_features(
+    run_folder, groups, neighborhood_metric="starting_cost", *, settings=None, require_binding=False
+):
     """Read the preparation record, keeping any saved gains in the original polygon order."""
     saved = json.loads((run_folder / "first_gains.json").read_bytes())
+    if not isinstance(saved, dict):
+        raise ValueError("first_gains.json must contain an object")
     if saved.get("neighborhood_metric", "starting_cost") != neighborhood_metric:
         raise ValueError("neighborhood_metric in first_gains.json does not match the run settings")
+    table = load_table(settings, saved, run_folder, require_binding=require_binding)
     gains = saved.get("gains")
     if gains is None and "first_gain" in groups:
         raise ValueError("first_gains.json holds no gains: the run was prepared without first_gain")
@@ -209,6 +226,7 @@ def load_case_features(run_folder, groups, neighborhood_metric="starting_cost"):
         groups,
         CaseIdentity(digest) if digest else None,
         neighborhood_metric,
+        table,
     )
 
 
@@ -339,11 +357,13 @@ def _score_in_processes(factory, actions, count, folder):
 
 
 def _reuse_case(settings, run_folder):
-    features = load_case_features(run_folder, settings.feature_groups, settings.neighborhood_metric)
+    features = load_case_features(run_folder, settings.feature_groups, settings.neighborhood_metric, settings=settings)
     if features.identity is None:
         raise ValueError("first_gains.json lacks the case identity needed to continue training")
     factory = case_problem_factory(settings, run_folder, features.identity)
     with closing(factory()) as problem:
+        if features.table is not None:
+            features.check_problem(problem)
         _save_empty_reading(run_folder, problem)
     return factory, features
 
@@ -374,6 +394,7 @@ def prepare_case(settings, *, reuse_gains=False):
                 raise ValueError("feature_groups with first_gain requires a nonzero empty-plan objective")
         unit_ids = problem.units.ids
         assert unit_ids is not None
+        measurements = read_table(settings, problem.units)
         gains = None
         scores = processes = 0
         seconds = 0.0
@@ -410,7 +431,8 @@ def prepare_case(settings, *, reuse_gains=False):
         }
         if settings.neighborhood_metric == "grid":
             record["neighborhood_metric"] = "grid"
+        table = add_table(settings, record, measurements)
         write_json(run_folder / "first_gains.json", record)
         return factory, _CaseFeatures(
-            unit_ids, empty_objective, gains, settings.feature_groups, identity, settings.neighborhood_metric
+            unit_ids, empty_objective, gains, settings.feature_groups, identity, settings.neighborhood_metric, table
         )

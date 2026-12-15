@@ -146,6 +146,65 @@ use a run folder of your own. In `summary.json`, `checkpoint` names the
 last policy's folder relative to the run folder. Load it with RLlib's
 `RLModule.from_checkpoint`.
 
+## Inspect Unit Observations before Training
+
+For [designation](designation.md) or restoration you can add columns
+to the preset with [`UnitFeatures`][augurl.rl.named.UnitFeatures].
+To use the same observations in training, return your problem factory
+and the `features` object together from `prepare`. For restoration,
+pass a [`RestorationFeatures`][augurl.families.connectivity.features.RestorationFeatures]
+instance as the second argument. Keep the raster input for the tiles
+above or supply a complete feature function for your own family.
+
+Read `features.columns` before you build
+[`AugurlEnv`][augurl.rl.env.AugurlEnv]. Listing the names skips the
+calculations. Building the environment already requests an
+observation. The first one joins fixed values by unit ID and can also
+build restoration neighbourhoods or score each legal first choice.
+Allow memory for a copy on each sampling worker.
+
+In the first example, the undirected links join sites `0` and `1`,
+`0` and `2`, and `1` and `3`. Site `4` has no links. The degree of a
+site counts all its neighbours. The second count uses the current
+selection in [`PlanView`][augurl.rl.named.PlanView] to count only
+protected neighbours. This example assumes a fixed graph and site
+mapping. If the graph changes between problems, you may need a full
+feature function that receives the problem at each step.
+
+Use `static` for one pair of ID and value per site, including sites
+you cannot select. A `per_step` function returns the current ID tuple
+and a vector of values in that order. The second example needs no
+graph. Its `global_values` function returns one number for the plan,
+the count of legal choices. Run both from the package folder.
+
+```bash
+python examples/unit_features.py
+```
+
+```python
+--8<-- "examples/unit_features.py"
+```
+
+```text
+--8<-- "examples/unit_features.out"
+```
+
+Site `0` starts protected. When you protect `1`, sites `0` and `3`
+each gain a protected neighbour. Sites `2` and `3` now have identical
+rows. The site number labels the output and stays out of the policy
+input. The ranges include all five real sites. The duplicate count
+includes only legal rows and counts each copy after the first.
+It cannot tell you whether the [policy ratings tie](../concepts/training.md#when-candidates-look-alike).
+In the second example the legal count falls from four to three.
+Neither example requests an intermediate score.
+
+Keep the ordered names and recipe in `features.columns` with your
+function source, inputs and `definition` label. The builder checks
+the order and recipe on each problem. It cannot detect a change of
+units inside your function. Give a changed definition a new label
+and train a fresh policy. A saved policy alone cannot reconstruct
+these columns.
+
 ## If a Sampling Worker Stops
 
 For remote workers, put your family and its problem factory in a

@@ -17,6 +17,19 @@ def habitat_indicator_name(feature: str) -> str:
     return f"habitat:{feature}"
 
 
+def _protected_amounts(evaluator, state):
+    indices = evaluator._indices
+    if indices is None:
+        raise RuntimeError("prepare the habitat evaluator before evaluation")
+    protected = evaluator.initially_protected | state.protected_units
+    if not protected <= indices.keys():
+        raise ValueError("protected unit is missing from the amounts table")
+    # Sort row indices so the same set has the same summation order.
+    rows = sorted(indices[unit_id] for unit_id in protected)
+    with np.errstate(over="ignore"):
+        return evaluator.amounts[rows].sum(axis=0)
+
+
 @dataclass(frozen=True, eq=False)
 class HabitatEvaluator:
     """A scorer that credits feature amounts for each protected unit once.
@@ -104,15 +117,7 @@ class HabitatEvaluator:
             the fraction of a cell that it covers.
         """
         started = perf_counter()
-        if self._indices is None:
-            raise RuntimeError("prepare the habitat evaluator before evaluation")
-        protected = self.initially_protected | state.protected_units
-        if not protected <= self._indices.keys():
-            raise ValueError("protected unit is missing from the amounts table")
-        # Sort row indices so the same set has the same summation order.
-        rows = sorted(self._indices[unit_id] for unit_id in protected)
-        with np.errstate(over="ignore"):
-            credited = self.amounts[rows].sum(axis=0)
+        credited = _protected_amounts(self, state)
         return Indicators(
             values=dict(zip(self.provides, map(float, credited), strict=False)),
             units={name: "amount" for name in self.provides},

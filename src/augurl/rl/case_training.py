@@ -7,6 +7,7 @@ from time import perf_counter
 from .case_features import prepare_case
 from .case_judging import preferred_plan_scorer
 from .case_settings import CaseTrainingSettings, case_graphab_tools
+from .case_table import check_binding, check_table_summary
 from .run_training import train_run
 
 
@@ -132,33 +133,58 @@ def _restore_score_counts(folder, summary):
     )
 
 
+def _needs_record(summary):
+    return summary["iterations"] > 0 or "feature_table_sha256" in summary
+
+
 def _prepare(settings, continuing, summary):
-    reuse_gains = continuing and (settings.run_folder / "first_gains.json").is_file()
+    reuse_gains = continuing and (_needs_record(summary) or (settings.run_folder / "first_gains.json").is_file())
     started = perf_counter()
     prepared = prepare_case(settings, reuse_gains=reuse_gains)
     built = perf_counter() - started
+    table = None
+    if getattr(settings, "feature_table", None) is not None:
+        table = prepared[1].table
+        assert table is not None
     if not reuse_gains:
         # The preparation also scored the first gains; their record holds the time they took.
-        built -= _first_gain_seconds(settings.run_folder)
+        built -= table.seconds if table is not None else _first_gain_seconds(settings.run_folder)
     if summary.get("launches"):
         summary["launches"][-1]["problem_build_seconds"] = max(built, 0.0)
-    empty_scores = 1
-    if not reuse_gains or summary["iterations"] == 0:
-        # A first launch can stop after publishing the gains but before updating its summary.
-        first, processes = _first_gain_counts(settings.run_folder)
-        if not reuse_gains:
-            empty_scores += processes
-        summary["scores_total"] += first - summary.get("scores_first_gains", 0)
-        summary["scores_first_gains"] = first
-    summary["scores_empty_plan"] = summary.get("scores_empty_plan", 0) + empty_scores
-    summary["scores_total"] += empty_scores
+    _record_preparation(settings.run_folder, summary, table, reuse_gains)
     return prepared
 
 
+def _record_preparation(folder, summary, table, reuse_gains):
+    """Keep the binding and the counts together even if the launch stops."""
+    updates = {}
+    if table is not None:
+        check_binding(summary, table)
+        updates["feature_table_sha256"] = table.sha256
+    empty_scores = 1
+    total = summary["scores_total"]
+    if not reuse_gains or summary["iterations"] == 0:
+        first, processes = _first_gain_counts(folder) if table is None else (table.scores, table.processes)
+        if not reuse_gains:
+            empty_scores += processes
+        elif table is not None and "feature_table_sha256" not in summary:
+            # The interrupted launch published the table after scoring in the parent and workers.
+            empty_scores += 1 + processes
+        total += first - summary.get("scores_first_gains", 0)
+        updates["scores_first_gains"] = first
+    summary.update(
+        updates,
+        scores_empty_plan=summary.get("scores_empty_plan", 0) + empty_scores,
+        scores_total=total + empty_scores,
+    )
+
+
 def _on_resume(settings, summary):
-    if summary["iterations"] > 0 and not (settings.run_folder / "first_gains.json").is_file():
+    if _needs_record(summary) and not (settings.run_folder / "first_gains.json").is_file():
         raise ValueError("cannot continue: first_gains.json is missing from the run folder")
-    if "scores_total" not in summary:
+    if settings.feature_table is not None:
+        check_table_summary(summary)
+    elif "scores_total" not in summary:
         _restore_score_counts(settings.run_folder, summary)
 
 

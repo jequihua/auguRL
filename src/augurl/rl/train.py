@@ -428,7 +428,7 @@ def build_training_config(
         .resources(num_cpus_for_main_process=1, num_gpus=0)
         .rl_module(
             rl_module_spec=RLModuleSpec(
-                module_class=(UnitScorerModule if feature_function else RasterContextModule),
+                module_class=(UnitScorerModule if feature_function is not None else RasterContextModule),
                 model_config={"hidden": hidden},
             )
         )

@@ -28,6 +28,7 @@ def public_names():
             ("evaluate", "augurl.evaluate.external.tool.ExternalToolError"),
             ("io", "augurl.io.synthetic.write_synthetic_case"),
             ("rl", "augurl.rl.case_settings.CaseTrainingSettings"),
+            ("rl", "augurl.rl.case_table.FeatureTable"),
             ("rl", "augurl.rl.case_training.train_case"),
             ("rl", "augurl.rl.case_training.train_from_yaml"),
             ("rl", "augurl.rl.case_judging.judge_case"),
@@ -35,6 +36,9 @@ def public_names():
             ("rl", "augurl.rl.run_training.train_run"),
             ("rl", "augurl.rl.selftest.run_self_test"),
             ("rl", "augurl.rl.env.AugurlEnv"),
+            ("rl", "augurl.rl.named.UnitFeatures"),
+            ("rl", "augurl.rl.named.Columns"),
+            ("rl", "augurl.rl.named.PlanView"),
             ("rl", "augurl.rl.train.build_training_config"),
             ("rl", "augurl.rl.train.training_session"),
             ("rl", "augurl.rl.models.RasterContextModule"),
@@ -54,6 +58,7 @@ def public_names():
             ("designation", "augurl.families.designation.habitat.HabitatEvaluator"),
             ("designation", "augurl.families.designation.shortfall.ShortfallObjective"),
             ("designation", "augurl.families.designation.features.designation_features"),
+            ("designation", "augurl.families.designation.features.designation_plan_features"),
         ]
     )
     for page, public in paths:

@@ -13,7 +13,36 @@ from augurl.families.designation.problem import designation_problem, toy_designa
 from augurl.families.designation.shortfall import ShortfallObjective
 from augurl.problem import Problem
 from augurl.rl.env import AugurlEnv
-from augurl.rl.models import UnitScorerModule
+from augurl.rl.models import RasterContextModule, UnitScorerModule
+from augurl.rl.train import build_training_config
+
+
+class EmptyCallable:
+    def __len__(self):
+        return 0
+
+    __call__ = staticmethod(designation_features)
+
+
+@pytest.mark.parametrize("algorithm", ["ppo", "impala"])
+@pytest.mark.parametrize(
+    "features, module, key",
+    [
+        (EmptyCallable(), UnitScorerModule, "units"),
+        (designation_features, UnitScorerModule, "units"),
+        (None, RasterContextModule, "raster"),
+    ],
+)
+def test_training_module_matches_reset_observation(algorithm, features, module, key):
+    config = build_training_config(lambda: toy_designation_problem(42), algorithm=algorithm, feature_function=features)
+    assert config.rl_module_spec.module_class is module
+    env = config.env(config.env_config)
+    try:
+        observation, _ = env.reset()
+        assert observation.keys() == {key, "global", "action_mask", "unit_valid_mask"}
+        assert env.observation_space.contains(observation)
+    finally:
+        env.close()
 
 
 def polygon_problem(order=(0, 1, 2)):

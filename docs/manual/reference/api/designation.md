@@ -20,4 +20,13 @@ plan, its weighted shortfall and the solver's bound.
 
 ::: augurl.families.designation.shortfall.ShortfallObjective
 
+With `end_only` scoring, choose what the policy sees between rewards.
+`designation_features` uses the last recorded habitat amounts.
+`designation_plan_features` sums the amounts in the current plan at each
+step. Keep the function you used to train a saved policy. If you use a
+custom evaluator or objective, supply your own observation function to
+match its formula.
+
 ::: augurl.families.designation.features.designation_features
+
+::: augurl.families.designation.features.designation_plan_features

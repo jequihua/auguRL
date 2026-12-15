@@ -137,6 +137,29 @@ on exit.
 Use Python for designation. The training command accepts connectivity
 cases only.
 
+### Choose what to observe between scores
+
+With `scoring="end_only"`, `designation_features` uses the last
+scored habitat amounts until the plan is complete. It still updates
+the selected sites, legal choices and remaining budget after each
+choice. Keep this function to replay a policy trained with it.
+
+To see the current shortfall, start a new run. Have `prepare` return
+the problem factory and
+[`designation_plan_features`][augurl.families.designation.features.designation_plan_features]
+as the feature function. It sums the protected amounts at each
+observation, counting initial reserves once. Contributions,
+gains and gain per cost then reflect the current plan. This takes
+extra arithmetic. The policy still earns zero before the final choice
+with `end_only`. With `every_step`, both functions use current amounts.
+
+The current-plan calculation requires the standard
+[`HabitatEvaluator`][augurl.families.designation.habitat.HabitatEvaluator]
+and [`ShortfallObjective`][augurl.families.designation.shortfall.ShortfallObjective].
+For subclasses, supply your own complete feature function. You can
+[inspect the rows and add columns](own-problem.md#inspect-unit-observations-before-training)
+before training.
+
 ## Where Next
 
 - [Solve Without Learning](solvers.md) compares the scoring effort and guarantees of the other solvers.

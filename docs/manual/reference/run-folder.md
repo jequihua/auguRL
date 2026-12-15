@@ -13,7 +13,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `.training.lock` | Lock file | Allows one trainer at a time to write to the folder. The file stays between launches. |
 | `footprints/` | Folder | Cached cells and fractions covered by each candidate polygon, in `footprints-v1-….npz`. |
 | `empty_reading.json`, `empty_reading.npy` | JSON object, NumPy array | The Python scorer's reading of the empty plan and, with a cutoff, each habitat cell's share of it. Each launch saves them when it prepares the case. The sampling workers, judging and later launches use them in place of a new score when the package version, the scorer's recipe and the case's rasters are the same. The JSON object holds a checksum of its own content under `sha256`. A file that is missing, damaged or changed by hand is not used, and the score is computed. |
-| `first_gains.json` | JSON object | Identity of the case and, when `feature_groups` includes `first_gain`, the gains from restoring each candidate on its own. |
+| `first_gains.json` | JSON object | Case identity, any selected CSV measurements and, when `feature_groups` includes `first_gain`, the gains from restoring each candidate on its own. |
 | `iterations/` | Folder | One numbered record, `iterations/….json`, per finished iteration. |
 | `checkpoints/` | Folder | Saved policies in `iteration_…/` folders. A retry can use `iteration_…_launch_…/`. |
 | `s/` | Folder | Training state for continuation, in `s/…-…/` for each launch and iteration number. |
@@ -37,6 +37,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `checkpoint`, `state_checkpoint` | String or `null`, each | Paths to that iteration's policy and training state, relative to the run folder. |
 | `longest_iteration_seconds` | Number | Longest recorded iteration in seconds, once an iteration has finished. |
 | `scores_first_gains` | Integer | Score requests for candidates tried on their own. |
+| `feature_table_sha256` | String, optional | SHA-256 checksum of the table and its inputs, saved before training. Continuation and judging refuse a missing or different checksum for a policy trained with a table. |
 | `scores_best_policy` | Integer | Preferred plans scored during training. |
 | `scores_empty_plan` | Integer | Empty-plan scores from preparing the case at each launch, including one per extra process that scored first gains, and from finished iterations. The count includes requests that the saved reading answered without a new score. |
 | `scores_total` | Integer | Total training requests for first gains, preferred plans, empty plans and the `scores` in finished iteration records. |
@@ -107,6 +108,7 @@ includes `first_gain`, it also saves the gain from restoring each candidate on i
 | `seconds` | Number | Seconds spent scoring candidates on their own. Absent in a run folder made before the key existed. |
 | `processes` | Integer | Number of extra processes that scored candidates on their own. Zero when the main process scored them or none was scored. Absent in a run folder made before the key existed. |
 | `case_sha256` | String | SHA-256 digest identifying the case rasters, grid and candidate polygons. |
+| `feature_table` | Object, optional | Selected measurements in `values`, in `unit_ids` order and the column order in `settings.json`. The `sha256` checksum covers these values, the case identity, gains and observation settings. Continuation and judging use the saved values even if the CSV changes or disappears. |
 | `neighborhood_metric` | String, optional | The trainer records `grid` even if you omit both surroundings groups and `first_gain`. It omits the key for `starting_cost`. When you continue or judge a run, the loader checks the choice against `settings.json` and refuses a mismatch. An absent key in either file means `starting_cost`. |
 
 ## Judging Results

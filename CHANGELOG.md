@@ -4,6 +4,33 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.12.0
+
+15 December 2026.
+
+- **Choosing a policy input.** PPO and IMPALA use the unit model
+  for any supplied feature function, even a callable that tests
+  false. Pass `None` for raster inputs.
+- **Reusing restoration observations.** A builder reuses preparations
+  for the same problem while it is alive. The next lookup releases
+  entries for discarded problems. First gains you supply still bind
+  the builder to one problem.
+- **Designation between scores.** With end-only scoring,
+  [`designation_features`][augurl.families.designation.features.designation_features]
+  keeps the last scored habitat amounts.
+  [`designation_plan_features`][augurl.families.designation.features.designation_plan_features]
+  uses current amounts with the standard scorer and objective, without
+  requesting a score or changing rewards.
+- **Named observations in Python.** [`UnitFeatures`][augurl.rl.named.UnitFeatures]
+  lists the preset columns and lets you add measurements by unit ID,
+  values at each step and whole-plan values. Keep your function source
+  and inputs. Train a new policy when the order or meaning changes,
+  even at the same width.
+- **Restoration tables.** Set `feature_table` to append selected CSV
+  columns. Continuation and judging check the saved measurements
+  against the run and reuse them without the CSV. Start a new run to
+  change them. Runs without a table still use their original inputs.
+
 ## 0.11.0
 
 14 December 2026.
