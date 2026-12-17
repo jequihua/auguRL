@@ -279,7 +279,36 @@ def _record_keys(value):
                 yield from _record_keys(child)
 
 
-def test_run_keys_match_training_records(first_training):
+def test_first_training_lesson(first_training):
+    _check_training_commands_succeed(first_training)
+    _check_continued_training_summary(first_training)
+    _check_judging_publishes_plan_file(first_training)
+    _check_run_keys_match_training_records(first_training)
+    _check_run_names_match_training_folder(first_training)
+
+
+def _check_training_commands_succeed(first_training):
+    _, results = first_training
+    for result in results:
+        assert result.returncode == 0, (result.args, result.stdout, result.stderr)
+    assert len(results) == 4
+
+
+def _check_continued_training_summary(first_training):
+    run, _ = first_training
+    summary = json.loads((run / "summary.json").read_bytes())
+    assert summary["iterations"] == 2
+    assert len(summary["launches"]) == 2
+    assert summary["status"] == "finished"
+
+
+def _check_judging_publishes_plan_file(first_training):
+    run, _ = first_training
+    results = json.loads((run / "results.json").read_bytes())
+    assert (run / results["plan_file"]).is_file()
+
+
+def _check_run_keys_match_training_records(first_training):
     folder, _ = first_training
     found = set()
     for path in ("summary.json", "iterations/0002.json", "first_gains.json", "results.json"):
@@ -287,7 +316,7 @@ def test_run_keys_match_training_records(first_training):
     assert sorted(RUN_KEYS) == sorted(found)
 
 
-def test_run_names_match_training_folder(first_training):
+def _check_run_names_match_training_folder(first_training):
     folder, _ = first_training
     names = set()
     for path in folder.iterdir():

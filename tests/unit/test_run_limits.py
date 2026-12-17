@@ -157,7 +157,9 @@ def test_auto_start_limit_follows_the_problem_build(launch):
 @pytest.mark.parametrize(("continuing", "expected"), [(False, 3.3), (True, 3.5)])
 def test_problem_build_leaves_out_the_first_gains(tmp_path, monkeypatch, continuing, expected):
     monkeypatch.setattr(case_training, "perf_counter", Mock(side_effect=[10.0, 13.5]))
-    monkeypatch.setattr(case_training, "prepare_case", Mock())
+    stats = SimpleNamespace(scores=1, processes=0, seconds=0.2)
+    features = SimpleNamespace(table=None, statistics=stats)
+    monkeypatch.setattr(case_training, "prepare_case", Mock(return_value=(None, features)))
     (tmp_path / "first_gains.json").write_text('{"seconds": 0.2}', encoding="utf-8")
     summary = {"iterations": 0, "scores_total": 0, "launches": [{}]}
     case_training._prepare(SimpleNamespace(run_folder=tmp_path), continuing, summary)

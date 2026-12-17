@@ -301,12 +301,16 @@ class RestorationFeatures:
         return gain, evaluations
 
     def __call__(self, problem: Problem, score: Score) -> tuple[np.ndarray, np.ndarray]:
+        return self._with_choices(problem, score, None)
+
+    def _with_choices(self, problem, score, available):
         prepared = self.prepare(problem)
         rows = prepared.rows.copy()
         ids = problem.units.ids
         assert ids is not None
         name = next(iter(problem.interventions))
-        available = set(problem.available_actions(score.plan))
+        if available is None:
+            available = set(problem.available_actions(score.plan))
         rows[:, 0] = [(name, unit_id) in score.plan.choices for unit_id in ids]
         rows[:, 1] = [(name, unit_id) in available for unit_id in ids]
         if "plan_surroundings" in self.groups:

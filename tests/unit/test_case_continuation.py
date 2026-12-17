@@ -15,7 +15,9 @@ from ray.rllib.core.columns import Columns
 from augurl import __version__
 from augurl.__main__ import main
 from augurl.io.synthetic import write_synthetic_case
+from augurl.problem import Problem
 from augurl.rl import case_features, case_judging, case_training, run_training
+from augurl.rl.case_features import _CaseFeatures
 from augurl.rl.case_judging import _published_checkpoint
 from augurl.rl.case_settings import CaseTrainingSettings
 
@@ -70,7 +72,7 @@ def completed(tmp_path, monkeypatch, request, mock_session):
             assert gains.read_bytes() == b"{}"
         else:
             gains.write_bytes(b"{}")
-        return lambda: None, None
+        return lambda: None, _CaseFeatures((), 0.0, None, ())
 
     monkeypatch.setattr(case_training, "prepare_case", prepare)
     algorithm = mock_session
@@ -95,6 +97,314 @@ def table_settings(tmp_path):
 
 def _judge(settings):
     return case_judging.judge_case(settings.run_folder, draws=0, random_plans=0, use_graphab=False)
+
+
+@pytest.fixture
+def plain_settings(table_settings):
+    return table_settings.model_copy(update={"feature_table": None})
+
+
+_SCORE_COUNTS = ("scores_first_gains", "scores_empty_plan", "scores_best_policy", "scores_total")
+
+
+def _check_counts(summary, first, empty, best, total):
+    assert summary["scores_first_gains"] == first
+    assert summary["scores_empty_plan"] == empty
+    assert summary["scores_best_policy"] == best
+    assert summary["scores_total"] == total
+
+
+@pytest.mark.parametrize("with_table", [False, True])
+@pytest.mark.parametrize("stop", ["before_publication", "after_publication", "after_counts"])
+@pytest.mark.parametrize("first, workers, fresh_total", [(4, 0, 5), (4, 2, 7), (0, 0, 1)])
+def test_two_retries_before_training(
+    table_settings, mock_session, monkeypatch, with_table, stop, first, workers, fresh_total
+):
+    # The deadline keeps all three launches at zero finished iterations.
+    settings = table_settings.model_copy(update={"hours": 0.0001, "num_env_runners": workers})
+    if not with_table:
+        settings = settings.model_copy(update={"feature_table": None})
+    if not first:
+        settings = settings.model_copy(update={"feature_groups": ()})
+    monkeypatch.setattr("augurl.io.config.available_processors", lambda: 3)
+    parallel = MagicMock(return_value=([1.0] * first, 0.2))
+    serial = MagicMock(wraps=case_features._score_actions)
+    monkeypatch.setattr(case_features, "_score_in_processes", parallel)
+    monkeypatch.setattr(case_features, "_score_actions", serial)
+    path = settings.run_folder / "first_gains.json"
+    write = case_features.write_json
+
+    def interrupt(target, data):
+        if target != path or stop == "after_publication":
+            write(target, data)
+        if target == path:
+            raise KeyboardInterrupt
+
+    if stop == "after_counts":
+        saved = case_training.train_case(settings)
+        _check_counts(saved, first, fresh_total - first, 0, fresh_total)
+    else:
+        with monkeypatch.context() as patch:
+            patch.setattr(case_features, "write_json", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                case_training.train_case(settings)
+        _check_counts(json.loads((settings.run_folder / "summary.json").read_bytes()), 0, 0, 0, 0)
+
+    published = stop != "before_publication"
+    assert path.exists() is published
+    original = path.read_bytes() if published else None
+    for retry in (0, 1):
+        serial.reset_mock()
+        parallel.reset_mock()
+        if original is not None:
+            settings = settings.model_copy(update={"num_env_runners": 0})
+        summary = case_training.train_case(settings, continue_run=True)
+        assert summary["iterations"] == 0
+        total = fresh_total + int(published) + retry
+        _check_counts(summary, first, total - first, 0, total)
+        if original is None:
+            original = path.read_bytes()
+        else:
+            assert path.read_bytes() == original
+            serial.assert_not_called()
+            parallel.assert_not_called()
+        assert json.loads(original)["processes"] == workers
+    run_training.training_session.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["fresh", "published", "counted", "missing_total"])
+def test_counts_and_time_follow_prepared_features(plain_settings, mock_session, monkeypatch, state):
+    settings = plain_settings.model_copy(update={"num_env_runners": 2})
+    monkeypatch.setattr("augurl.io.config.available_processors", lambda: 3)
+    monkeypatch.setattr(case_features, "_score_in_processes", lambda *_: ([1.0] * 4, 0.2))
+    folder = settings.run_folder
+    reuse = state != "fresh"
+    if state == "published":
+        with monkeypatch.context() as patch:
+            patch.setattr(case_training, "_record_preparation", MagicMock(side_effect=KeyboardInterrupt))
+            with pytest.raises(KeyboardInterrupt):
+                case_training.train_case(settings)
+    elif reuse:
+        summary = case_training.train_case(settings)
+        if state == "missing_total":
+            del summary["scores_total"]
+            (folder / "summary.json").write_text(json.dumps(summary))
+            row = folder / summary["last_record"]
+            committed = dict(json.loads(row.read_bytes()), scores=7, scores_empty_plan=2, preferred_plan={})
+            row.write_text(json.dumps(committed))
+            (folder / "iterations/0002.json").write_text(json.dumps({"scores": 90, "preferred_plan": {}}))
+
+    def replace_record(current, **options):
+        prepared = case_features.prepare_case(current, **options)
+        path = folder / "first_gains.json"
+        path.write_text(json.dumps({"scores": 50, "processes": 20, "seconds": 2.5}))
+        return prepared
+
+    monkeypatch.setattr(case_training, "prepare_case", replace_record)
+    monkeypatch.setattr(case_training, "perf_counter", MagicMock(side_effect=[10.0, 13.5]))
+    summary = case_training.train_case(settings, continue_run=reuse)
+    assert summary["launches"][-1]["problem_build_seconds"] == (3.5 if reuse else 3.3)
+    if state == "missing_total":
+        _check_counts(summary, 4, 3, 1, 15)
+    elif reuse:
+        _check_counts(summary, 4, 4, 0, 8)
+    else:
+        _check_counts(summary, 4, 3, 0, 7)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("scores", -1),
+        ("scores", 3),
+        ("scores", False),
+        ("scores", 4.0),
+        ("processes", -1),
+        ("processes", 1),
+        ("processes", 5),
+        ("processes", False),
+        ("processes", 2.0),
+        ("seconds", -0.5),
+        ("seconds", False),
+        ("seconds", "0"),
+        ("seconds", float("inf")),
+        ("seconds", float("nan")),
+        ("scores", "missing"),
+        ("processes", "missing"),
+        ("seconds", "missing"),
+    ],
+)
+def test_plain_record_requires_valid_statistics(plain_settings, field, value):
+    settings = plain_settings
+    case_features.prepare_case(settings)
+    path = settings.run_folder / "first_gains.json"
+    record = json.loads(path.read_bytes())
+    if value == "missing":
+        del record[field]
+    else:
+        record[field] = value
+    _check_statistic_refused(settings, path, record, field)
+
+
+def _check_statistic_refused(settings, path, record, field):
+    path.write_text(json.dumps(record))
+    message = rf"{field}.*first_gains\.json"
+    with pytest.raises(ValueError, match=message):
+        case_features.prepare_case(settings, reuse_gains=True)
+    with pytest.raises(ValueError, match=message):
+        with case_judging._policy_environment(settings, settings.run_folder) as (_, env):
+            env.reset()
+
+
+def test_plain_record_without_gains_requires_zero_statistics(plain_settings):
+    settings = plain_settings.model_copy(update={"feature_groups": ()})
+    case_features.prepare_case(settings)
+    path = settings.run_folder / "first_gains.json"
+    record = json.loads(path.read_bytes())
+    for field in ("scores", "processes", "seconds"):
+        _check_statistic_refused(settings, path, record | {field: 2}, field)
+    del record["processes"], record["seconds"]
+    _check_statistic_refused(settings, path, record | {"scores": 4}, "scores")
+    del record["gains"]
+    _check_statistic_refused(settings, path, record | {"scores": 4}, "scores")
+
+
+@pytest.mark.parametrize("version", ["current", "legacy", "legacy_unused"])
+def test_plain_record_counts_only_legal_choices(plain_settings, monkeypatch, version):
+    settings = plain_settings
+    available = Problem.available_actions
+    monkeypatch.setattr(Problem, "available_actions", lambda problem, plan: available(problem, plan)[:2])
+    case_features.prepare_case(settings)
+    path = settings.run_folder / "first_gains.json"
+    record = json.loads(path.read_bytes())
+    if version != "current":
+        del record["processes"], record["seconds"]
+        path.write_text(json.dumps(record))
+    if version == "legacy_unused":
+        settings = settings.model_copy(update={"feature_groups": ()})
+    _, features = case_features.prepare_case(settings, reuse_gains=True)
+    assert features.statistics.scores == 2
+    _check_statistic_refused(settings, path, record | {"scores": len(record["unit_ids"])}, "scores")
+
+
+@pytest.mark.parametrize("state", ["initial", "counted", "missing"])
+def test_wrong_singleton_count_prevents_continuation(plain_settings, mock_session, state):
+    settings = plain_settings
+    summary = case_training.train_case(settings.model_copy(update={"hours": 0.0001}))
+    folder = settings.run_folder
+    path = folder / "first_gains.json"
+    record = json.loads(path.read_bytes())
+    assert record["scores"] == 4
+    path.write_text(json.dumps(dict(record, scores=3)))
+    if state == "initial":
+        summary.update(dict.fromkeys(_SCORE_COUNTS, 0))
+    elif state == "missing":
+        del summary["scores_total"]
+    _check_continuation_refused(settings, summary)
+
+
+def _check_continuation_refused(settings, summary):
+    saved = settings.run_folder / "summary.json"
+    saved.write_text(json.dumps(summary))
+    with pytest.raises(ValueError, match=r"scores.*first_gains\.json"):
+        case_training.train_case(settings, continue_run=True)
+    after = json.loads(saved.read_bytes())
+    for key in _SCORE_COUNTS:
+        assert (key in after) == (key in summary)
+        assert after.get(key) == summary.get(key)
+    run_training.training_session.assert_not_called()
+
+
+@pytest.fixture
+def unused_legacy_gains(plain_settings, mock_session, monkeypatch):
+    # Reproduce 0.2.0, which scored the singletons even for a geometry-only policy.
+    summary = case_training.train_case(plain_settings.model_copy(update={"hours": 0.0001}))
+    _check_counts(summary, 4, 1, 0, 5)
+    settings = plain_settings.model_copy(update={"feature_groups": ("geometry",)})
+    folder = settings.run_folder
+    (folder / "settings.json").write_text(settings.model_dump_json(), encoding="utf-8")
+    path = folder / "first_gains.json"
+    record = json.loads(path.read_bytes())
+    del record["processes"], record["seconds"]
+    path.write_text(json.dumps(record))
+    monkeypatch.setattr(Problem, "score", MagicMock(side_effect=AssertionError("rescored a singleton")))
+    return settings, summary
+
+
+def test_unused_legacy_gains_do_not_change_policy_observations(unused_legacy_gains):
+    settings, _ = unused_legacy_gains
+    _, features = case_features.prepare_case(settings, reuse_gains=True)
+    assert features.groups == ("geometry",)
+    assert features.statistics.scores == 4
+    assert features.statistics.processes == 0
+    assert features.statistics.seconds == 0.0
+    with case_judging._policy_environment(settings, settings.run_folder) as (_, env):
+        observation, _ = env.reset()
+        assert observation["units"].shape == (4, 5)  # Two plan columns and three geometry columns.
+
+
+@pytest.mark.parametrize("counted, totals", [(True, (6, 7)), (False, (5, 6))])
+def test_two_retries_with_unused_legacy_gains(unused_legacy_gains, counted, totals):
+    settings, summary = unused_legacy_gains
+    path = settings.run_folder / "first_gains.json"
+    original = path.read_bytes()
+    if not counted:
+        for key in _SCORE_COUNTS:
+            del summary[key]
+        (settings.run_folder / "summary.json").write_text(json.dumps(summary))
+    for total in totals:
+        resumed = case_training.train_case(settings.model_copy(update={"hours": 0.0001}), continue_run=True)
+        assert resumed["iterations"] == 0
+        _check_counts(resumed, 4, total - 4, 0, total)
+        assert path.read_bytes() == original
+    run_training.training_session.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"scores": 3}, {"seconds": 0.0, "processes": 0}], ids=["wrong_count", "current"])
+def test_unused_legacy_gains_require_exact_count_and_older_format(unused_legacy_gains, change):
+    settings, summary = unused_legacy_gains
+    path = settings.run_folder / "first_gains.json"
+    record = json.loads(path.read_bytes())
+    _check_statistic_refused(settings, path, record | change, "scores")
+    _check_continuation_refused(settings, summary)
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_two_retries_with_legacy_gains_and_no_totals(plain_settings, mock_session, recorded):
+    settings = plain_settings.model_copy(update={"hours": 0.0001})
+    summary = case_training.train_case(settings)
+    path = settings.run_folder / "first_gains.json"
+    record = json.loads(path.read_bytes())
+    del record["processes"], record["seconds"]
+    if not recorded:
+        del record["scores"]
+    path.write_text(json.dumps(record))
+    for key in _SCORE_COUNTS:
+        del summary[key]
+    (settings.run_folder / "summary.json").write_text(json.dumps(summary))
+    first = 4 if recorded else 0
+    for empty in (1, 2):
+        resumed = case_training.train_case(settings, continue_run=True)
+        assert resumed["iterations"] == 0
+        _check_counts(resumed, first, empty, 0, first + empty)
+    run_training.training_session.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "key, value", [("scores_best_policy", None), ("scores_empty_plan", False), ("scores_total", 0.0)]
+)
+def test_partial_or_noninteger_zeros_do_not_prove_interruption(plain_settings, mock_session, key, value):
+    settings = plain_settings.model_copy(update={"hours": 0.0001, "feature_groups": ()})
+    summary = case_training.train_case(settings)
+    summary.update(scores_empty_plan=0, scores_total=0)
+    if value is None:
+        del summary[key]
+    else:
+        summary[key] = value
+    (settings.run_folder / "summary.json").write_text(json.dumps(summary))
+    resumed = case_training.train_case(settings, continue_run=True)
+    assert resumed["scores_empty_plan"] == 1
+    assert resumed["scores_total"] == 1
 
 
 @pytest.mark.parametrize("algorithm", ["ppo", "impala"])
@@ -424,7 +734,7 @@ def failed_preparation(tmp_path, monkeypatch):
     def prepare(current, *, reuse_gains):
         if not reuse_gains:
             (current.run_folder / "first_gains.json").write_bytes(b"{}")
-        return lambda: None, None
+        return lambda: None, _CaseFeatures((), 0.0, None, ())
 
     prepare_case = MagicMock(wraps=prepare, side_effect=FileNotFoundError("missing case input"))
     monkeypatch.setattr(case_training, "prepare_case", prepare_case)

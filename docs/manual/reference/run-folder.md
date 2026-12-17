@@ -13,7 +13,7 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `.training.lock` | Lock file | Allows one trainer at a time to write to the folder. The file stays between launches. |
 | `footprints/` | Folder | Cached cells and fractions covered by each candidate polygon, in `footprints-v1-….npz`. |
 | `empty_reading.json`, `empty_reading.npy` | JSON object, NumPy array | The Python scorer's reading of the empty plan and, with a cutoff, each habitat cell's share of it. Each launch saves them when it prepares the case. The sampling workers, judging and later launches use them in place of a new score when the package version, the scorer's recipe and the case's rasters are the same. The JSON object holds a checksum of its own content under `sha256`. A file that is missing, damaged or changed by hand is not used, and the score is computed. |
-| `first_gains.json` | JSON object | Case identity, any selected CSV measurements and, when `feature_groups` includes `first_gain`, the gains from restoring each candidate on its own. |
+| `first_gains.json` | JSON object | Case identity, any selected CSV measurements and the [first gains](#first-gains) for candidates scored on their own. |
 | `iterations/` | Folder | One numbered record, `iterations/….json`, per finished iteration. |
 | `checkpoints/` | Folder | Saved policies in `iteration_…/` folders. A retry can use `iteration_…_launch_…/`. |
 | `s/` | Folder | Training state for continuation, in `s/…-…/` for each launch and iteration number. |
@@ -39,8 +39,8 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `scores_first_gains` | Integer | Score requests for candidates tried on their own. |
 | `feature_table_sha256` | String, optional | SHA-256 checksum of the table and its inputs, saved before training. Continuation and judging refuse a missing or different checksum for a policy trained with a table. |
 | `scores_best_policy` | Integer | Preferred plans scored during training. |
-| `scores_empty_plan` | Integer | Empty-plan scores from preparing the case at each launch, including one per extra process that scored first gains, and from finished iterations. The count includes requests that the saved reading answered without a new score. |
-| `scores_total` | Integer | Total training requests for first gains, preferred plans, empty plans and the `scores` in finished iteration records. |
+| `scores_empty_plan` | Integer | Empty-plan requests from case preparation and finished iterations. A request counts even when the scorer uses a cached reading. |
+| `scores_total` | Integer | Recorded training requests for first gains, preferred plans, empty plans and the `scores` in finished iteration records. Lost iterations and separate judging are excluded. |
 | `launches` | Array of objects | Launch records in order, starting with the first. |
 | `launch_seed_spacing` | Integer | Spacing between the seeds of successive launches. Absent in a run folder made before the key existed. Such a folder allows at most sixteen sampling workers per launch. |
 | `status` | String | `training`, `finished` or `failed` for the latest launch. |
@@ -49,6 +49,34 @@ and judgments. In a name, `…` stands for a number, a pair of numbers or a hash
 | `best` | Object | Highest preferred-plan `objective` (number) among periodic checks, with its `iteration` (integer) and `checkpoint` path (string). The earliest such iteration wins a tie. |
 | `ray_runtime_directory` | String | Path to the Ray logs retained after a failure or a stop by a time limit or the deadline. A continuation keeps this path in the record of that launch. |
 | `failure_statistics` | Object | When the run exceeds its failure limit, `completed` counts all finished episodes, `dropped` counts failures (both integers), and `drop_share` is the fraction that failed (number). `undelivered` (integer) counts the episodes of the last round in replies that did not arrive; it is absent in a run stopped before the key existed. |
+
+### Score requests on continuation
+
+The scorer can answer a request without a new evaluation. For sampled
+steps, see `steps_sampled_iteration` in the [iteration records](#iteration-records).
+For elapsed time, see `wall_seconds` and the launch records.
+
+A new run counts one request per legal first choice when `first_gain`
+is on. The main process requests the empty plan once, as does each extra
+process recorded in [`first_gains.json`](#first-gains).
+Each launch that reuses the file and saves its counts adds just one
+empty-plan request, regardless of its sampling worker count.
+
+If the file exists but the summary still has zero finished iterations
+and all four score counters explicitly set to integer zero, a retry
+counts the original preparation once. With a table, the summary must
+also lack `feature_table_sha256` at this point. Four first choices and two
+extra processes give seven requests in preparation and eight after the
+retry, before training. If the original counts were already saved, the
+same retry also brings the total to eight.
+
+The trainer cannot recover work lost before it saved the file or count
+other unrecorded attempts. If an older run without a table lacks `scores_total`, the
+trainer reconstructs the earlier count from recorded first gains and
+only the iterations the summary marks as finished. Missing counters
+cannot establish that preparation went uncounted. An older saved total
+can still be low if a retry missed the original empty-plan requests
+after an interruption between saving the file and saving the counts.
 
 ### Launch records
 
@@ -72,7 +100,9 @@ Each entry in `launches` describes one start of training.
 
 ## Iteration Records
 
-Each `iterations/….json` records one finished iteration. The run-wide counts include earlier launches.
+Use `iterations` in the summary to identify the finished iterations.
+An interruption can leave a later `iterations/….json` file in the folder.
+The run-wide counts include earlier launches.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -88,28 +118,54 @@ Each `iterations/….json` records one finished iteration. The run-wide counts i
 | `returned_episodes`, `dropped_episodes_iteration` | Integer, each | Successfully scored episodes and failed episodes in the replies received this iteration. |
 | `undelivered_episodes_iteration` | Integer | Episodes that the workers finished this iteration in replies that did not arrive. With PPO the trainer waits for every worker, so a value above `0` means replies were lost, and the trainer warns. With IMPALA, an episode still on its way counts here in one iteration and is subtracted in a later one. Absent in a record written before the key existed. |
 | `episode_return_min`, `episode_return_mean`, `episode_return_max` | Number, each | Lowest, mean and highest sum of rewards among those successful episodes. |
-| `rllib_steps_sampled`, `rllib_steps_trained` | Integer, each | Steps RLlib reports sampling and step visits by its learner this iteration. With IMPALA, `rllib_steps_trained` is `0` for an iteration without a learner update. |
+| `rllib_steps_sampled` | Integer | Steps RLlib reports sampling this iteration. |
+| `rllib_steps_trained` | Integer | RLlib's `learners` → `__all_modules__` → `num_env_steps_trained`, converted to an integer. A missing or nonfinite value gives `0`. |
 | `rllib_worker_answers_dropped_lifetime` | Integer | Worker replies RLlib dropped across the run. RLlib counts only replies that outlast one of its own timeouts. The trainer turns off its timeout for sampling, so the episodes of lost sampling replies show in `undelivered_episodes_iteration` instead. |
 | `episodes`, `dropped_episodes` | Integer, each | All completed episodes across workers and launches, and how many failed. |
 | `preferred_plan` | Object | On a periodic check, the preferred plan's `polygons` (array of integer IDs in choice order), objective value `objective` (number) and connectivity `PC` (number). |
 
+Zero in `rllib_steps_trained` alone cannot tell you whether the learner
+updated the policy. Do not use this field to compare learning effort.
+It gives no reliable count of sampled steps, rows contributing to the
+loss, calls to the loss function or learner updates.
+
 ## First Gains
 
-`first_gains.json` identifies the case for later launches. When `feature_groups`
-includes `first_gain`, it also saves the gain from restoring each candidate on its own.
+`first_gains.json` identifies the case for later launches. The policy sees
+the gains from restoring individual candidates only when `feature_groups`
+includes `first_gain`. A file from 0.2.0 records these gains even with
+the feature off and omits `seconds` and `processes`.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `unit_ids` | Array of integers | Candidate IDs in case-file order. |
 | `empty_objective` | Number | Objective of the empty plan. |
-| `gains` | Array of numbers or `null` | Gain for each ID, zero for a candidate unavailable as a first choice. The value is `null` when `feature_groups` omits `first_gain`. |
+| `gains` | Array of numbers or `null` | Gain for each ID, zero for a candidate unavailable as a first choice. A new run saves `null` when `first_gain` is off. |
 | `gain_scale` | String | `relative_to_empty` divides the change in objective by the empty-plan objective. `absolute` gives the change itself when the empty-plan objective is zero. |
-| `scores` | Integer | Number of legal first choices scored. |
+| `scores` | Integer, optional | Number of legal first choices scored. With `first_gain` off, a new run records `0` and a 0.2.0 run counts every legal first choice. Older records without a table can omit this count. |
 | `seconds` | Number | Seconds spent scoring candidates on their own. Absent in a run folder made before the key existed. |
 | `processes` | Integer | Number of extra processes that scored candidates on their own. Zero when the main process scored them or none was scored. Absent in a run folder made before the key existed. |
 | `case_sha256` | String | SHA-256 digest identifying the case rasters, grid and candidate polygons. |
-| `feature_table` | Object, optional | Selected measurements in `values`, in `unit_ids` order and the column order in `settings.json`. The `sha256` checksum covers these values, the case identity, gains and observation settings. Continuation and judging use the saved values even if the CSV changes or disappears. |
+| `feature_table` | Object, optional | Selected measurements in `values`, in `unit_ids` order and the column order in `settings.json`. The [versioned `sha256` checksum](#table-checksum) covers those values, the case, first gains and selected settings. Continuation and judging use the saved values even if the original CSV changes or disappears. |
 | `neighborhood_metric` | String, optional | The trainer records `grid` even if you omit both surroundings groups and `first_gain`. It omits the key for `starting_cost`. When you continue or judge a run, the loader checks the choice against `settings.json` and refuses a mismatch. An absent key in either file means `starting_cost`. |
+
+### Table checksum
+
+The trainer computes the checksum with the version label `unit-table-v1`
+and the following inputs.
+
+| Source | Fields covered |
+| --- | --- |
+| Saved measurements | `feature_table.values` |
+| Case and first gains | `case_sha256`, ordered `unit_ids`, `empty_objective`, `gains`, `gain_scale` |
+| Plan and scorer settings | `budget`, `distance`, `probability`, `cutoff`, `patches`, `block_size`, `min_patch_area`, `producer`, `producer_options` |
+| Observation settings | `feature_groups`, `neighborhood_metric`, the `feature_table` specification (`file`, ordered `columns` and `definition`) |
+| Only when `producer` is `graphab` | `graphab_link_set`, `graphab_max_cost`, `graphab_threshold` |
+
+The run stores a separate copy of the checksum in `summary.json` as
+`feature_table_sha256`. Continuation and judging check it against the
+saved table. They validate `scores`, `processes` and `seconds` separately.
+These statistics and the original CSV file contents lie outside the checksum.
 
 ## Judging Results
 

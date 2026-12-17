@@ -279,7 +279,7 @@ def check_run(root):
         assert row["seconds"] > 0
         assert row["steps_sampled_iteration"] == row["rllib_steps_sampled"] == 8
         assert row["returned_episodes"] == 4
-        # RLlib counts learner visits across minibatches independently of sampling.
+        # RLlib reports a positive num_env_steps_trained in this run.
         assert row["rllib_steps_trained"] > 0
         assert row["rllib_worker_answers_dropped_lifetime"] == 0
         assert row["dropped_episodes_iteration"] == row["dropped_episodes"] == 0

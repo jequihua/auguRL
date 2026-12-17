@@ -22,10 +22,10 @@ environment active.
 | `distance` | Give the dispersal distance in cost units on your resistance raster. Choose it together with the probability of reaching that distance for the species you are modelling. |
 | `probability` | Set the probability of dispersal at `distance`, between zero and one, excluding both ends. A higher value gives distant patches more weight. |
 | `cutoff` | The Python scorer omits pairs below this probability. Use zero for all pairs, or a positive cutoff if you can accept the omitted contribution in exchange for shorter searches. |
-| `iterations` | Set a total number of policy updates. You can examine the first policies and raise this target in a later launch. |
+| `iterations` | Set the total number of iterations you want to finish across all launches. You can examine the first policies and raise this target in a later launch. |
 | `hours` | Allow enough time for a launch to finish an iteration. If your job has a time limit, leave time for judging in the launch that reaches `iterations`. |
 | `num_env_runners` | Use `auto` or set a number of sampling workers that leaves one processor for the main process. With zero, the main process samples. |
-| `train_batch_size` | Set the target number of sampled steps per update. Choose a batch you can collect within the launch, and keep it at least as large as `minibatch_size`. |
+| `train_batch_size` | Set the target number of sampled steps per iteration. IMPALA treats this as a minimum. Choose a batch you can collect within the launch, and keep it at least as large as `minibatch_size`. |
 
 The [settings reference](../reference/settings.md) lists the other fields,
 their defaults and the values they accept.
@@ -92,8 +92,10 @@ change it. With `impala`, `minibatch_size` must be a multiple of 50,
 as the default is.
 Put options for your chosen algorithm in
 [`algorithm_options`](../reference/settings.md#the-training).
+PPO updates the policy once per iteration. With IMPALA, the learner
+can make several updates in one iteration or none at all. See
 [From Episodes to a Policy](../concepts/training.md#from-episodes-to-a-policy)
-explains how a training iteration differs between the algorithms.
+for how the algorithms use the sampled episodes.
 The [IMPALA trial](../reference/limits.md#platforms-and-training)
 used one small case without tuning any settings.
 

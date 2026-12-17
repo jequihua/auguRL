@@ -149,7 +149,13 @@ class CaseTrainingCallbacks(DropFailedEpisodes):
 
 
 def iteration_record(result, iteration, seconds):
-    """Record delivered samples, learner step visits, and the run-wide drop counts.
+    """Record delivered samples, RLlib's learner statistic and the run-wide drop counts.
+
+    `rllib_steps_trained` stores the integer value of `num_env_steps_trained`
+    under `learners` and `__all_modules__`, or zero for a missing or nonfinite
+    value. Zero alone cannot tell you whether the learner updated the policy.
+    The statistic does not measure sampled steps, rows contributing to the
+    loss, calls to the loss function or learner updates.
 
     Sampled steps include failed episodes within delivered worker answers. RLlib
     reports dropped worker answers separately as a lifetime count. The case

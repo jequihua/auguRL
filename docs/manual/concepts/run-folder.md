@@ -18,8 +18,8 @@ the polygons of the preferred plan.
 
 For a [problem family of your own](../guides/own-problem.md), [`train_run`][augurl.rl.run_training.train_run]
 writes the same settings, iteration records, policies, continuation state
-and summary. Case runs also keep the results from judging. A case run scores
-candidates on their own and saves their gains for reuse only when
+and summary. Case runs also keep the results from judging. A new case run
+scores candidates on their own and saves their gains for reuse only when
 `feature_groups` includes `first_gain`. If there are at least two candidates
 available and at least two sampling workers, the trainer divides the scoring among
 extra processes, up to the number of sampling workers. They keep their files in `first-gains-work`
@@ -61,12 +61,32 @@ can produce a different policy from an uninterrupted one.
 
 ## Scoring Effort and the Best Policy
 
-The summary's `scores_total` lets you compare the scoring effort of case
-training with that of a solver. It counts requests for first gains, empty
-plans, choices or episodes recorded during training, and preferred plans
-scored during training. A scorer can answer a request by updating the
-previous score. Requests from a lost iteration and the separate work of
-judging are outside the recorded iteration counts.
+Use `scores_total` in the [run summary](../reference/run-folder.md#score-requests-on-continuation)
+to compare how often training asked for a score. A request counts even
+when the scorer reuses a saved reading or updates an earlier score.
+You cannot infer the number of new evaluations or the elapsed time from
+the total. The number of sampled steps can differ too. With `end_only`,
+an episode can take several steps and request just one score for the
+complete plan.
+
+The total covers preparation and the requests recorded for finished
+iterations, including checks of the preferred plan. It excludes lost
+iterations and separate judging.
+
+Suppose two extra processes score four candidates for their first gains.
+The main process and both extra processes each request the empty plan,
+bringing the total to seven. If the launch stops just after saving
+`first_gains.json`, the summary can still show zero. A retry recovers
+the seven requests. Its own empty-plan request brings the total to
+eight, even with no sampling workers. A second retry brings it to nine
+if both retries save their counts and stop before training.
+
+If the first launch stops before saving the file, the retry prepares the
+case again. The trainer cannot count the lost work or other attempts
+that left no record. In an older run without a feature table, a retry
+after this file was saved may have omitted the original empty-plan
+requests. If that low total is already in the summary, a continuation
+cannot correct it.
 
 The preferred plan takes the policy's highest-rated available choice at
 each step. With [periodic scoring](../guides/train.md#judge-a-saved-policy),

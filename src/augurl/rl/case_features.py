@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -29,7 +29,16 @@ from augurl.io.load import CaseIdentity
 from augurl.io.runlog import write_json
 
 from .case_settings import build_case_producer
-from .case_table import PreparedTable, add_table, load_table, read_table
+from .case_table import PreparedTable, add_table, check_statistics, load_table, read_table
+
+
+@dataclass(frozen=True)
+class _GainStatistics:
+    """Older records can lack even the singleton count."""
+
+    scores: int | None = None
+    processes: int = 0
+    seconds: float = 0.0
 
 
 @dataclass
@@ -43,10 +52,16 @@ class _CaseFeatures:
     identity: CaseIdentity | None = None
     neighborhood_metric: str = "starting_cost"
     table: PreparedTable | None = None
+    _statistics: _GainStatistics = field(default=_GainStatistics(), compare=False)
 
     def __post_init__(self):
         self._problem = None
         self._features = None
+
+    @property
+    def statistics(self):
+        # Prepared tables already carry all three fields, including in older checkpoints.
+        return self.table or self._statistics
 
     def __reduce__(self):
         # Ray and RLlib copy/serialize the configuration for environments and checkpoints.
@@ -59,6 +74,7 @@ class _CaseFeatures:
             self.identity,
             self.neighborhood_metric,
             self.table,
+            self._statistics,
         )
 
     def check_problem(self, problem):
@@ -66,11 +82,14 @@ class _CaseFeatures:
             problem.initial_score.objective, self.initial_objective, rel_tol=1e-9
         ):
             raise ValueError("case differs from the case scored for the first gains")
-        if self.table is not None and self.gains is not None:
-            if self.table.scores != len(problem.available_actions(problem.initial_score.plan)):
+        if self.statistics.scores is not None and self.gains is not None:
+            if self.statistics.scores != len(problem.available_actions(problem.initial_score.plan)):
                 raise ValueError("scores in first_gains.json differ from the legal first choices")
 
     def __call__(self, problem, score):
+        return self._with_choices(problem, score, None)
+
+    def _with_choices(self, problem, score, available):
         if self._problem is not problem:
             self.check_problem(problem)
             cost_attributes = {
@@ -88,7 +107,10 @@ class _CaseFeatures:
             self._features = features
             self._problem = problem
         assert self._features is not None
-        rows, glob = self._features(problem, score)
+        if available is None:
+            rows, glob = self._features(problem, score)
+        else:
+            rows, glob = self._features._with_choices(problem, score, available)
         if self.table is not None:
             rows = np.column_stack((rows, self.table.rows))
         return rows, glob
@@ -205,6 +227,19 @@ def case_problem_factory(settings, run_folder, identity=None):
     return partial(_load_training_problem, settings, run_folder, identity)
 
 
+def _gain_statistics(record, groups, table):
+    if table is not None:
+        return _GainStatistics()  # The table supplies its own checked statistics.
+    with_gains = "first_gain" in groups
+    if "seconds" not in record and "processes" not in record:
+        if "scores" not in record:
+            return _GainStatistics()
+        # 0.2.0 saved gains even when the policy did not use them.
+        with_gains = isinstance(record.get("gains"), list)
+        record = dict(record, seconds=0.0, processes=0)
+    return _GainStatistics(*check_statistics(record, with_gains=with_gains))
+
+
 def load_case_features(
     run_folder, groups, neighborhood_metric="starting_cost", *, settings=None, require_binding=False
 ):
@@ -227,6 +262,7 @@ def load_case_features(
         CaseIdentity(digest) if digest else None,
         neighborhood_metric,
         table,
+        _gain_statistics(saved, groups, table),
     )
 
 
@@ -362,8 +398,7 @@ def _reuse_case(settings, run_folder):
         raise ValueError("first_gains.json lacks the case identity needed to continue training")
     factory = case_problem_factory(settings, run_folder, features.identity)
     with closing(factory()) as problem:
-        if features.table is not None:
-            features.check_problem(problem)
+        features.check_problem(problem)
         _save_empty_reading(run_folder, problem)
     return factory, features
 
@@ -434,5 +469,12 @@ def prepare_case(settings, *, reuse_gains=False):
         table = add_table(settings, record, measurements)
         write_json(run_folder / "first_gains.json", record)
         return factory, _CaseFeatures(
-            unit_ids, empty_objective, gains, settings.feature_groups, identity, settings.neighborhood_metric, table
+            unit_ids,
+            empty_objective,
+            gains,
+            settings.feature_groups,
+            identity,
+            settings.neighborhood_metric,
+            table,
+            _gain_statistics(record, settings.feature_groups, table),
         )

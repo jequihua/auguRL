@@ -86,7 +86,7 @@ def designation_plan_features(problem: Problem, score: Score) -> tuple[np.ndarra
     return _designation_features(problem, score, current=True)
 
 
-def _designation_features(problem, score, *, current):
+def _designation_features(problem, score, *, current, available=None):
     evaluator, objective = problem.evaluator, problem.objective
     if current and (type(evaluator) is not HabitatEvaluator or type(objective) is not ShortfallObjective):
         raise ValueError(
@@ -109,7 +109,8 @@ def _designation_features(problem, score, *, current):
     assert ids is not None
     protected = evaluator.initially_protected | score.state.protected_units
     selected = np.asarray([unit_id in protected for unit_id in ids])
-    available = set(problem.available_actions(score.plan))
+    if available is None:
+        available = set(problem.available_actions(score.plan))
     legal = np.asarray([(name, unit_id) in available for unit_id in ids])
     costs = np.asarray([intervention.charges(problem.units, unit_id)["money"] for unit_id in ids])
     budget = problem.budget.limits["money"]

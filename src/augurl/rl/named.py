@@ -7,7 +7,7 @@ import numpy as np
 from augurl.core import Protect
 from augurl.families.connectivity.features import RestorationFeatures, _Preparations
 from augurl.families.connectivity.recipe import ConnectivityRecipe
-from augurl.families.designation.features import designation_features, designation_plan_features
+from augurl.families.designation.features import _designation_features, designation_features, designation_plan_features
 from augurl.families.designation.habitat import HabitatEvaluator
 from augurl.families.designation.shortfall import ShortfallObjective
 from augurl.problem import Problem, Score
@@ -117,6 +117,15 @@ def _additions(items):
     return tuple((name, function) for name, function in items)
 
 
+def _feature_values(features, problem, score, available):
+    """Only a checked built-in step can supply its choices here."""
+    if available is None:
+        return features(problem, score)
+    if features is designation_features or features is designation_plan_features:
+        return _designation_features(problem, score, current=features is designation_plan_features, available=available)
+    return features._with_choices(problem, score, available)
+
+
 class UnitFeatures:
     """Extend a preset with measurements while keeping its columns in order.
 
@@ -202,9 +211,12 @@ class UnitFeatures:
         return fixed
 
     def __call__(self, problem: Problem, score: Score) -> tuple[np.ndarray, np.ndarray]:
+        return self._with_choices(problem, score, None)
+
+    def _with_choices(self, problem, score, available):
         if self._describe(problem) != self.columns:
             raise ValueError("observation columns or recipe differ from the reference problem")
-        rows, glob = self._base(problem, score)
+        rows, glob = _feature_values(self._base, problem, score, available)
         ids = problem.units.ids
         assert ids is not None
         parts = [rows]

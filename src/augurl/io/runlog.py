@@ -11,6 +11,7 @@ worker memory. A run owns its tracing session and refuses an existing session.
 import csv
 import hashlib
 import json
+import math
 import platform
 import shutil
 import subprocess
@@ -110,10 +111,19 @@ class RunLog:
         self.directory = Path(directory)
         self.repo_dir = repo_dir
         # Revalidate a snapshot, including any mutable list edited by the caller.
-        self.config = RunConfig.model_validate(config.model_dump())
+        self._config = RunConfig.model_validate(config.model_dump())
         self.input_files = tuple(Path(path) for path in input_files)
         self.folder: Path | None = None
         self._started: float | None = None
+
+    @property
+    def config(self) -> RunConfig:
+        """A detached copy of the validated configuration for this run.
+
+        Each read returns a fresh copy. Editing its methods leaves the log
+        unchanged. Assigning to `config` raises `AttributeError`.
+        """
+        return self._config.model_copy(deep=True)
 
     def __enter__(self) -> "RunLog":
         if self.folder is not None:
@@ -124,7 +134,7 @@ class RunLog:
         self._started_at = datetime.now(UTC)
         self.folder = Path(
             tempfile.mkdtemp(
-                prefix=f"{self._started_at:%Y%m%dT%H%M%S}_{self.config.name}_",
+                prefix=f"{self._started_at:%Y%m%dT%H%M%S}_{self._config.name}_",
                 dir=self.directory,
             )
         )
@@ -132,7 +142,7 @@ class RunLog:
         self._started = perf_counter()
         try:
             (self.folder / "config.yaml").write_text(
-                yaml.dump(self.config.model_dump(mode="json"), Dumper=SettingsDumper, sort_keys=False),
+                yaml.dump(self._config.model_dump(mode="json"), Dumper=SettingsDumper, sort_keys=False),
                 encoding="utf-8",
             )
             records = []
@@ -160,7 +170,7 @@ class RunLog:
     def _check_method(self, method: str) -> None:
         if self._started is None:
             raise RuntimeError("write records inside the RunLog context")
-        if method not in {item.name for item in self.config.methods}:
+        if method not in {item.name for item in self._config.methods}:
             raise ValueError(f"method {method!r} is not in the run configuration")
 
     def write_iteration(self, method: str, iteration: int, metrics: Mapping[str, float]) -> None:
@@ -187,7 +197,7 @@ class RunLog:
         values = _json(dict(metrics))
         assert self.folder is not None
         with (self.folder / "metrics.csv").open("a", newline="", encoding="utf-8") as stream:
-            csv.writer(stream).writerow((method, self.config.seed, iteration, values))
+            csv.writer(stream).writerow((method, self._config.seed, iteration, values))
 
     def write_plan(self, method: str, result: SolveResult, *, instance_id: str | int | None = None) -> None:
         """Append a solver's measured plan and results to the run log.
@@ -198,29 +208,52 @@ class RunLog:
             Method name listed in the run configuration.
         result : SolveResult
             Plan, measurements and solver costs to write to `plans.jsonl`.
-            The log records the supplied result without rescoring the plan.
+            The choices must match those in the score's plan. The evaluation
+            count must be a nonnegative Python integer and elapsed seconds
+            a finite, nonnegative Python integer or float. Both exclude booleans.
         instance_id : str or int or None
             Optional identifier for the problem instance. Omit it when the
             result needs no instance label.
+
+        Raises
+        ------
+        ValueError
+            The method is undeclared, the instance ID is invalid, the plans
+            disagree or the measurements or costs fail validation.
+
+        Notes
+        -----
+        The log records the supplied score without rescoring. It cannot
+        verify which solver, problem or seed produced the score.
         """
         self._check_method(method)
         if instance_id is not None and (isinstance(instance_id, bool) or not isinstance(instance_id, (str, int))):
             raise ValueError("instance_id must be a string, integer or None")
-        indicators = validate_indicators(result.score.indicators)
+        choices = result.plan.choices
+        score = result.score
+        if choices != score.plan.choices:
+            raise ValueError("plan choices differ from the scored plan")
+        evaluations = result.evaluations
+        if type(evaluations) is not int or evaluations < 0:
+            raise ValueError("evaluations must be a nonnegative integer")
+        seconds = result.seconds
+        if type(seconds) not in (int, float) or not 0 <= seconds < math.inf:
+            raise ValueError("seconds must be a finite nonnegative integer or float")
+        indicators = validate_indicators(score.indicators)
         record = {
             "method": method,
-            "seed": self.config.seed,
-            "choices": sorted(result.plan.choices),
-            "account_balances": dict(result.score.state.balances),
+            "seed": self._config.seed,
+            "choices": sorted(choices),
+            "account_balances": dict(score.state.balances),
             "indicators": dict(indicators.values),
             "indicator_units": dict(indicators.units),
             "error_bounds": dict(indicators.error_bounds),
             "domain_area": indicators.domain_area,
             "evaluator_route": indicators.route,
             "evaluator_settings": dict(indicators.settings),
-            "objective": result.score.objective,
-            "evaluations": result.evaluations,
-            "seconds": result.seconds,
+            "objective": score.objective,
+            "evaluations": evaluations,
+            "seconds": seconds,
         }
         if instance_id is not None:
             record["instance_id"] = instance_id

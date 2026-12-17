@@ -4,6 +4,30 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.12.1
+
+17 December 2026.
+
+- **Continuing an interrupted run.** When a run without a feature
+  table stops after saving `first_gains.json` but before recording
+  the cost of preparation, a retry now counts the original empty-plan
+  requests once. It cannot recover work that left no record or
+  correct an undercount already saved in an older summary. You can
+  still continue and judge 0.2.0 runs that saved gains with
+  `first_gain` off.
+- **Training steps.** The standard environment checks which choices
+  are legal once per step and shares the result with built-in
+  observations. The scoring rules and rewards stay the same. Custom
+  feature functions keep their usual calls.
+- **Writing comparison records in Python.** `RunLog.config` now
+  returns a copy. Editing it leaves the run unchanged. Assigning to
+  it raises `AttributeError`. Set the methods and seed before creating
+  the log. `write_plan` checks that the choices match the scored plan.
+  Use a nonnegative Python integer for `evaluations` and a finite,
+  nonnegative Python integer or float for `seconds`. Booleans fail
+  both checks. A mismatch or invalid value raises `ValueError` before
+  the log appends the row. The log still uses the score you supply.
+
 ## 0.12.0
 
 15 December 2026.

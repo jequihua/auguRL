@@ -191,21 +191,22 @@ def check_binding(summary, table, *, required=False):
         raise ValueError("scores_empty_plan in summary.json omits preparation requests")
 
 
-def _check_statistics(record):
+def check_statistics(record, *, with_gains):
     """Check the preparation fields outside the measurement checksum."""
-    scores = record["scores"]
-    limit = len(record["unit_ids"]) if record["gains"] is not None else 0
+    scores = record.get("scores")
+    limit = len(record["unit_ids"]) if with_gains else 0
     if type(scores) is not int or not 0 <= scores <= limit:
         raise ValueError("invalid scores in first_gains.json")
-    processes = record["processes"]
+    processes = record.get("processes")
     if type(processes) is not int or processes == 1 or not 0 <= processes <= min(scores, MAX_ENV_RUNNERS):
         raise ValueError("invalid processes in first_gains.json")
     try:
-        seconds = finite_value(record["seconds"])
+        seconds = finite_value(record.get("seconds"))
     except ValueError as error:
         raise ValueError("invalid seconds in first_gains.json") from error
     if seconds < 0 or (scores == 0 and seconds != 0):
         raise ValueError("invalid seconds in first_gains.json")
+    return scores, processes, seconds
 
 
 def _check_inputs(record, settings):
@@ -231,7 +232,7 @@ def _check_inputs(record, settings):
             finite_value(gain)
     elif gains is not None:
         raise ValueError("unexpected gains in first_gains.json")
-    _check_statistics(record)
+    check_statistics(record, with_gains=gains is not None)
 
 
 def load_table(settings, record, folder, *, require_binding):

@@ -88,7 +88,7 @@ intervention {#intervention}
 :   An [intervention](../concepts/problem.md#the-six-parts-of-a-problem) specifies what a choice does to a unit, where it is eligible and which accounts it charges.
 
 iteration {#iteration}
-:   During one [training iteration](../concepts/training.md#from-episodes-to-a-policy), the algorithm collects steps from episodes and uses them to update the policy.
+:   In a [training iteration](../concepts/training.md#from-episodes-to-a-policy), the algorithm collects steps from episodes. The target for the run is `iterations` finished iterations across all launches, with a target of `train_batch_size` sampled steps per iteration. With IMPALA the step target is a minimum and an iteration can include several learner updates or none.
 
 judging {#judging}
 :   In [judging](../concepts/training.md#judging-a-policy), a saved policy builds its preferred plan by taking its highest-rated choices. It also draws plans using its choice probabilities. Their scores show how the policy's plans compare with plans chosen at random on the same case.

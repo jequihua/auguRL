@@ -10,10 +10,19 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from augurl.core import Plan
-from augurl.objective import reward
+from augurl.core import Budget, Landscape, Plan, Protect, Units
+from augurl.families.connectivity.adapter import ReferenceEvaluator
+from augurl.families.connectivity.features import RestorationFeatures
+from augurl.families.connectivity.landscape import Restore
+from augurl.families.designation.features import designation_features, designation_plan_features
+from augurl.families.designation.habitat import HabitatEvaluator
+from augurl.families.designation.shortfall import ShortfallObjective
+from augurl.objective import Objective, reward
 from augurl.objective.reward import DEFAULT_REWARD_SCALE, DEFAULT_SCORING
-from augurl.problem import Problem, Score
+from augurl.problem import EndRule, Problem, Score
+
+from .case_features import _CaseFeatures
+from .named import UnitFeatures, _feature_values
 
 _ScenarioID = TypeVar("_ScenarioID", bound=Hashable)
 _EpisodeInfo = dict[str, Hashable | Mapping[str, int] | None]
@@ -32,6 +41,37 @@ def _unit_ids(problem: Problem) -> tuple[int, ...]:
     ids = problem.units.ids
     assert ids is not None
     return ids
+
+
+def _standard_step(problem, features):
+    """Only these combinations can skip calls to is_complete and the public presets."""
+    if (
+        type(problem) is not Problem
+        or type(problem.units) is not Units
+        or type(problem.landscape) is not Landscape
+        or type(problem.budget) is not Budget
+        or type(problem.end_rule) is not EndRule
+        or len(problem.interventions) != 1
+    ):
+        return False
+    intervention = next(iter(problem.interventions.values()))
+    base = features._base if type(features) is UnitFeatures else features
+    if type(intervention) is Protect:
+        return (
+            type(problem.evaluator) is HabitatEvaluator
+            and type(problem.objective) is ShortfallObjective
+            and (base is designation_features or base is designation_plan_features)
+        )
+    return (
+        type(intervention) is Restore
+        and type(problem.evaluator) is ReferenceEvaluator
+        and type(problem.objective) is Objective
+        and (
+            features is None
+            or type(base) is RestorationFeatures
+            or (type(features) is _CaseFeatures and type(features._features) is RestorationFeatures)
+        )
+    )
 
 
 def _close_refused(problems, error):
@@ -248,9 +288,10 @@ class AugurlEnv(gym.Env):
             raise RuntimeError("reset must start an episode before accessing its plan")
         return self.score.plan
 
-    def _feature_arrays(self, problem: Problem, score: Score):
+    def _feature_arrays(self, problem: Problem, score: Score, available=None):
         assert self.feature_function is not None
-        rows, glob = (np.asarray(value, dtype=np.float64) for value in self.feature_function(problem, score))
+        values = _feature_values(self.feature_function, problem, score, available)
+        rows, glob = (np.asarray(value, dtype=np.float64) for value in values)
         if (
             rows.ndim != 2
             or rows.shape[0] != len(_unit_ids(problem))
@@ -288,12 +329,12 @@ class AugurlEnv(gym.Env):
             raster[-1][problem.units.cell(unit_id)] = 1
         return raster
 
-    def _observation(self, problem: Problem, score: Score) -> dict[str, np.ndarray]:
-        available = set(problem.available_actions(score.plan))
+    def _observation(self, problem: Problem, score: Score, shared=None) -> dict[str, np.ndarray]:
+        available = set(problem.available_actions(score.plan)) if shared is None else shared
         # Gymnasium types this Dict of Boxes as Space.
         boxes = cast(Mapping[str, spaces.Box], self.observation_space)
         if self.feature_function is not None:
-            rows, glob = self._feature_arrays(problem, score)
+            rows, glob = self._feature_arrays(problem, score, shared)
             if rows.shape[1] != boxes["units"].shape[1] or glob.shape != boxes["global"].shape:
                 raise ValueError("feature widths must agree across problems and steps")
             ids = _unit_ids(problem)
@@ -435,6 +476,25 @@ class AugurlEnv(gym.Env):
             return self.problem.score(plan, use_cache=False)
         return self.problem.score(plan, previous=self.score)
 
+    def _step_score(self, plan, share):
+        assert self.problem is not None and self.score is not None
+        available = None
+        if self._episode_scoring == "end_only":
+            if share:
+                # Standard Problem.is_complete asks exactly this, including choices
+                # outside a fixed raster catalogue.
+                available = set(self.problem.available_actions(plan))
+                complete = not available
+            else:
+                # A custom apply or completion check may have selected another problem.
+                complete = self.problem.is_complete(plan)
+            if not complete:
+                score = Score(plan, self.problem.render(plan), self.score.indicators, self.score.objective)
+                return score, 0.0, available
+        score = self._score_plan(plan)
+        earned = reward(score.objective, self.score.objective, self._episode_reward_scale)
+        return score, earned, available
+
     def step(self, action) -> tuple[dict[str, np.ndarray], float, bool, bool, _EpisodeInfo]:
         """Apply an available choice and advance the current episode.
 
@@ -465,14 +525,17 @@ class AugurlEnv(gym.Env):
             raise ValueError("episode has ended; reset before step")
         # The core validates eligibility, effect, budget and horizon. Publish
         # nothing until scoring, reward and the next observation all succeed.
-        plan = self.problem.apply(self.plan, self.actions[int(action)])
-        if self._episode_scoring == "end_only" and not self.problem.is_complete(plan):
-            score = Score(plan, self.problem.render(plan), self.score.indicators, self.score.objective)
-            earned = 0.0
+        problem = self.problem
+        plan = problem.apply(self.plan, self.actions[int(action)])
+        features = self.feature_function
+        share = self.problem is problem and _standard_step(problem, features)
+        score, earned, available = self._step_score(plan, share)
+        if share and self.problem is problem and score.plan is plan and self.feature_function is features:
+            if available is None:
+                available = set(problem.available_actions(plan))
+            observation = self._observation(problem, score, available)
         else:
-            score = self._score_plan(plan)
-            earned = reward(score.objective, self.score.objective, self._episode_reward_scale)
-        observation = self._observation(self.problem, score)
+            observation = self._observation(self.problem, score)
         terminated = not bool(observation["action_mask"].any())
         self.score = score
         if terminated:
