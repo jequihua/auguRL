@@ -108,6 +108,7 @@ The run-wide counts include earlier launches.
 | --- | --- | --- |
 | `iteration`, `launch` | Integer, each | Iteration number across the run and launch number that produced it. |
 | `checkpoint` | String | Path to the policy saved at this iteration. |
+| `impala_bootstrap` | String, optional | `successor` means the package's IMPALA learner uses the plan after the last choice in a minibatch to estimate later rewards if the episode continues. |
 | `seconds` | Number | Time in seconds for the training step and, on a periodic check, for scoring the preferred plan. |
 | `limit_seconds` | Number or `null` | The limit that `sample_timeout_s` set for the training step of the iteration, in seconds, or `null` when it set none. The deadline of `hours` applies besides. Absent in a record made before the key existed. |
 | `steps_sampled_iteration` | Integer | Steps in the worker replies received, including steps in failed episodes. |
@@ -123,6 +124,13 @@ The run-wide counts include earlier launches.
 | `rllib_worker_answers_dropped_lifetime` | Integer | Worker replies RLlib dropped across the run. RLlib counts only replies that outlast one of its own timeouts. The trainer turns off its timeout for sampling, so the episodes of lost sampling replies show in `undelivered_episodes_iteration` instead. |
 | `episodes`, `dropped_episodes` | Integer, each | All completed episodes across workers and launches, and how many failed. |
 | `preferred_plan` | Object | On a periodic check, the preferred plan's `polygons` (array of integer IDs in choice order), objective value `objective` (number) and connectivity `PC` (number). |
+
+The trainer writes `impala_bootstrap` in each `iterations/….json`
+record when it uses the package's IMPALA learner, even if the policy
+received no update or no minibatch ended partway through a plan.
+The key identifies the rule and gives no count of updates. The trainer
+omits it for PPO and custom learners and leaves older records unchanged.
+An absent key alone cannot tell you which calculation a custom learner used.
 
 Zero in `rllib_steps_trained` alone cannot tell you whether the learner
 updated the policy. Do not use this field to compare learning effort.

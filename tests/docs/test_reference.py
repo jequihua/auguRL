@@ -332,7 +332,9 @@ def run_folder_spans():
     return _code_names([_page("run-folder.md")])
 
 
-@pytest.mark.parametrize("key", [*RUN_KEYS, "neighborhood_metric", "feature_table", "feature_table_sha256"])
+@pytest.mark.parametrize(
+    "key", [*RUN_KEYS, "neighborhood_metric", "feature_table", "feature_table_sha256", "impala_bootstrap"]
+)
 def test_run_key_on_page(key, run_folder_spans):
     assert key in run_folder_spans
 

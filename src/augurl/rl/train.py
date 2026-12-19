@@ -444,10 +444,29 @@ def build_training_config(
         .fault_tolerance(delay_between_env_runner_restarts_s=0.0)
     )
     if algorithm == "impala":
+        from ._impala import SuccessorIMPALALearner, next_observations
+
+        config.learners(learner_class=SuccessorIMPALALearner, learner_connector=next_observations)
         config.reporting(min_time_s_per_iteration=None, min_sample_timesteps_per_iteration=train_batch_size)
     if algorithm_options:
         config.training(**algorithm_options)
     return config
+
+
+def _uses_successor_bootstrap(algo, algorithm):
+    """Identify the rule only when the configured and local IMPALA learners agree."""
+    if algorithm != "impala":
+        return False
+    from ._impala import SuccessorIMPALALearner
+
+    config = getattr(algo, "config", None)
+    if getattr(config, "learner_class", None) is not SuccessorIMPALALearner:
+        return False
+    (result,) = algo.learner_group.foreach_learner(type)
+    actual = result.get()
+    if isinstance(actual, Exception):
+        raise actual
+    return actual is SuccessorIMPALALearner
 
 
 def _session_config(config):

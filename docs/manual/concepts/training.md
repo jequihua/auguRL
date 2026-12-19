@@ -219,8 +219,16 @@ played with an older policy. Each iteration samples at least
 policy several times per iteration. With episodes longer than 50 steps,
 an iteration can pass without an update, as the
 [training settings](../reference/settings.md#the-training) explain.
-IMPALA was [tried on one small case](../reference/limits.md#platforms-and-training)
-with no tuning.
+The [comparison on one small case](../reference/limits.md#platforms-and-training)
+used an earlier IMPALA learner without tuning.
+
+The learner divides the sampled steps into smaller groups called
+minibatches. Suppose a minibatch ends just after the policy chooses
+the third of five polygons. To give that choice credit for later
+rewards, IMPALA estimates what the policy can still earn with those
+three polygons already in the plan. The earlier learner could use
+the plan at the start of the minibatch for that estimate. If the
+choice ends the episode, there are no later rewards to estimate.
 
 If a scorer fails during an episode, training drops that whole episode
 from the batch. At each iteration the trainer checks what share of the
@@ -255,6 +263,14 @@ not enter the resumed count.
 Each run uses one seed. Each launch seeds the sampling workers anew, so
 [continuing a run](../guides/train.md#start-or-continue-training) can produce different plans from an uninterrupted
 training with the same seed.
+
+If you continue a run begun with the earlier IMPALA learner, you keep
+the saved weights. When a minibatch ends partway through a plan,
+future updates use the plan after the last choice in that minibatch.
+The [iteration records](../reference/run-folder.md#iteration-records)
+identify this rule. To compare runs under one rule throughout, start
+each run from scratch. You can still judge a policy saved before the
+change. A given plan earns the same score.
 
 ## Judging a Policy
 

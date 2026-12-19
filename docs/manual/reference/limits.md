@@ -12,6 +12,11 @@
 | Money budgets | A trial on the [guide's made-up case](../guides/money-budget.md) of 12 by 12 cells with four candidates used a money budget for the guide's solvers and for training. Training ran for two iterations and continued to three, with the Python scorer and no sampling worker. No training with a money budget has run on a real case, with a Graphab training scorer or with sampling workers. |
 | Windows paths | A run-folder path longer than about 165 characters can put a checkpoint beyond the Windows path limit. On Windows, training stops before Ray starts if the system temporary folder's path is longer than 108 characters. Keep both paths short. |
 
+The comparison on the case with 79 candidates used the earlier IMPALA
+learner. It cannot tell you how well IMPALA performs when it uses
+[the plan after the last choice in a minibatch](../concepts/training.md#from-episodes-to-a-policy)
+or how that rule would have changed a particular saved policy.
+
 ## Public Interfaces and Versions
 
 `python -m augurl --version` prints the installed version. While the

@@ -20,7 +20,7 @@ from augurl.io.runlog import library_versions, write_json
 from .callbacks import DroppedEpisodeLimit
 from .case_metrics import configure_case_callbacks, iteration_record, launch_seed
 from .case_resume import read_resume, run_writer, save_checkpoints, start_launch
-from .train import build_training_config, check_algorithm_options, training_session
+from .train import _uses_successor_bootstrap, build_training_config, check_algorithm_options, training_session
 
 _CONTINUE_LATER = 75
 _LAUNCH_LIMIT = object()
@@ -245,6 +245,8 @@ def run_iterations(algo, settings, started, summary, policy_scorer=None, watchdo
             row = iteration_record(result, iteration, seconds)
             row["launch"] = launch["launch"]
             row["limit_seconds"] = iteration_limit
+            if _uses_successor_bootstrap(algo, getattr(settings, "algorithm", None)):
+                row["impala_bootstrap"] = "successor"
             paths = save_checkpoints(algo, folder, launch["launch"], iteration)
             row["checkpoint"] = paths["checkpoint"]
             lost = row["undelivered_episodes_iteration"]

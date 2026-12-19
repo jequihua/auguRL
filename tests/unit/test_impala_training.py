@@ -4,12 +4,69 @@ import json
 import pickle
 import sys
 from pathlib import Path
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
+import pytest
 import yaml
+from ray.rllib.algorithms.impala.torch.impala_torch_learner import IMPALATorchLearner
 from training_child import report_ray_starts, run_training_child
 
 from augurl.io.synthetic import write_synthetic_case
+from augurl.rl import run_training
+from augurl.rl.train import _uses_successor_bootstrap, build_training_config
+
+PACKAGE_LEARNER = build_training_config(dict, algorithm="impala").learner_class
+
+
+class CustomLearner(PACKAGE_LEARNER):
+    pass
+
+
+@pytest.mark.parametrize(
+    "algorithm, configured, actual, marked",
+    [
+        ("impala", PACKAGE_LEARNER, PACKAGE_LEARNER, True),
+        ("impala", PACKAGE_LEARNER, CustomLearner, False),
+        ("impala", PACKAGE_LEARNER, IMPALATorchLearner, False),
+        ("impala", CustomLearner, None, False),
+        ("impala", IMPALATorchLearner, None, False),
+        ("impala", object, None, False),
+        ("impala", None, None, False),
+        ("ppo", PACKAGE_LEARNER, None, False),
+    ],
+)
+def test_iteration_identifies_only_the_selected_learner(tmp_path, monkeypatch, algorithm, configured, actual, marked):
+    config = SimpleNamespace()
+    if configured is not None:
+        config.learner_class = configured
+    algo = SimpleNamespace(config=config, train=Mock(return_value={}))
+    # Omit the group entirely when even a lookup would be wrong.
+    if actual is not None:
+        learner = object.__new__(actual)
+        algo.learner_group = SimpleNamespace(foreach_learner=lambda fn: [SimpleNamespace(get=lambda: fn(learner))])
+    monkeypatch.setattr(run_training, "iteration_record", Mock(return_value={"undelivered_episodes_iteration": 0}))
+    monkeypatch.setattr(run_training, "save_checkpoints", Mock(return_value={"checkpoint": "policy"}))
+    (tmp_path / "iterations").mkdir()
+    settings = SimpleNamespace(run_folder=tmp_path, hours=1, iterations=1, algorithm=algorithm)
+    summary = {"iterations": 0, "launches": [{"launch": 1}]}
+    run_training.run_iterations(algo, settings, monotonic(), summary)
+    row = json.loads((tmp_path / "iterations/0001.json").read_bytes())
+    if marked:
+        assert row["impala_bootstrap"] == "successor"
+    else:
+        assert "impala_bootstrap" not in row
+    assert "impala_bootstrap" not in summary
+
+
+def test_selected_learner_read_failure_propagates():
+    algo = Mock()
+    algo.config.learner_class = PACKAGE_LEARNER
+    algo.learner_group.foreach_learner.return_value = [SimpleNamespace(get=lambda: RuntimeError("learner failed"))]
+    with pytest.raises(RuntimeError, match="learner failed"):
+        _uses_successor_bootstrap(algo, "impala")
 
 
 def test_impala_saves_learner_policy_across_continuation(tmp_path):
@@ -40,6 +97,7 @@ def test_impala_saves_learner_policy_across_continuation(tmp_path):
     saved_policies = []
     for iteration in (1, 2, 3):
         record = json.loads((folder / "iterations" / f"{iteration:04d}.json").read_bytes())
+        assert record["impala_bootstrap"] == "successor"
         state = folder / "s" / f"{record['launch']}-{iteration}"
         learner = pickle.loads((state / "learner_group/learner/rl_module/default_policy/module_state.pkl").read_bytes())
         policy_bytes = (folder / record["checkpoint"] / "module_state.pkl").read_bytes()
@@ -59,6 +117,9 @@ if __name__ == "__main__":
     from augurl.rl.case_training import train_from_yaml
 
     with report_ray_starts():
-        train_from_yaml(Path(sys.argv[1]))
+        initial, _ = train_from_yaml(Path(sys.argv[1]))
+        records = [initial.run_folder / "iterations" / f"{i:04d}.json" for i in (1, 2)]
+        before = [path.read_bytes() for path in records]
         settings, _ = train_from_yaml(Path(sys.argv[2]), continue_run=True)
+        assert [path.read_bytes() for path in records] == before
         judge_case(settings.run_folder, draws=1, random_plans=1, use_graphab=False)

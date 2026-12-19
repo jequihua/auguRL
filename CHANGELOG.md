@@ -4,6 +4,22 @@ What changed in each version of auguRL, newest first. The version is the
 `version` of `pyproject.toml`. While it begins with 0, anything may change
 from one version to the next; this page names what a user has to know.
 
+## 0.12.2
+
+19 December 2026.
+
+- **Training with IMPALA.** When a minibatch ends partway through a
+  plan, the built-in learner now estimates future rewards from the
+  plan after the last choice. It could previously use the plan at the
+  start of the minibatch. This can change the policy you learn. PPO
+  and the score of a given plan are unchanged.
+- **Continuing an IMPALA run.** You keep the saved weights. New
+  updates use the corrected calculation. The trainer records
+  `"impala_bootstrap": "successor"` in each new iteration with the
+  built-in IMPALA learner. You can still judge older policies.
+  To compare runs that use the same calculation throughout, start
+  each run from scratch.
+
 ## 0.12.1
 
 17 December 2026.
